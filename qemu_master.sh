@@ -27,9 +27,8 @@ mkdir -p "$INVMC_DIR" "$VMS_DIR" "$BASE_IMG_DIR"
 # ------------------------------------------------------------------------------
 # 1. Dependency & Hardware Verification
 # ------------------------------------------------------------------------------
-install_dependencies() {
-    echo -e "${CYAN}🔍 Checking system prerequisites...${NC}"
-    MISSING_PKGS=""
+ensure_dependencies() {
+    local MISSING_PKGS=""
     
     if ! command -v qemu-system-x86_64 &>/dev/null; then
         MISSING_PKGS="$MISSING_PKGS qemu-system-x86"
@@ -56,20 +55,57 @@ install_dependencies() {
         MISSING_PKGS="$MISSING_PKGS python3"
     fi
 
-    if [ -n "$MISSING_PKGS" ]; then
-        echo -e "${YELLOW}⚙️ Installing required hypervisor packages:${WHITE}$MISSING_PKGS${NC}"
-        if command -v apt-get &>/dev/null; then
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq && apt-get install -y -qq $MISSING_PKGS 2>/dev/null || true
-        elif command -v apk &>/dev/null; then
-            apk update && apk add --no-cache qemu-system-x86_64 qemu-img curl jq python3 tmate
-        elif command -v yum &>/dev/null; then
-            yum install -y -q $MISSING_PKGS 2>/dev/null || true
-        fi
-        echo -e "${GREEN}✅ All prerequisites installed successfully!${NC}"
-    else
-        echo -e "${GREEN}✅ System prerequisites verified.${NC}"
+    # Trim leading/trailing whitespace
+    MISSING_PKGS=$(echo "$MISSING_PKGS" | xargs)
+
+    if [ -z "$MISSING_PKGS" ]; then
+        return 0
     fi
+
+    echo -e "\n${YELLOW}⚠️  Missing Required System Dependencies${NC}"
+    echo -e "The following hypervisor/gateway packages are required to continue:"
+    echo -e "  ${WHITE}${MISSING_PKGS}${NC}\n"
+
+    read -p "Do you want to download and install missing requirements? [Y/n, default: y]: " INSTALL_CONFIRM
+    INSTALL_CONFIRM=${INSTALL_CONFIRM:-"y"}
+
+    case "$INSTALL_CONFIRM" in
+        [yY]|[yY][eE][sS]|"")
+            echo -e "\n${CYAN}⚙️ Installing required dependencies: ${WHITE}$MISSING_PKGS${NC}..."
+            local SUDO=""
+            if [ "$EUID" -ne 0 ] && command -v sudo &>/dev/null; then
+                SUDO="sudo"
+            fi
+
+            if command -v apt-get &>/dev/null; then
+                export DEBIAN_FRONTEND=noninteractive
+                $SUDO apt-get update -qq && $SUDO apt-get install -y -qq $MISSING_PKGS 2>/dev/null || true
+            elif command -v apk &>/dev/null; then
+                $SUDO apk update && $SUDO apk add --no-cache qemu-system-x86_64 qemu-img curl jq python3 tmate socat
+            elif command -v dnf &>/dev/null; then
+                $SUDO dnf install -y -q $MISSING_PKGS 2>/dev/null || true
+            elif command -v yum &>/dev/null; then
+                $SUDO yum install -y -q $MISSING_PKGS 2>/dev/null || true
+            elif command -v pacman &>/dev/null; then
+                $SUDO pacman -Sy --noconfirm $MISSING_PKGS 2>/dev/null || true
+            else
+                echo -e "${RED}❌ Unknown package manager. Please install: $MISSING_PKGS${NC}"
+                return 1
+            fi
+
+            echo -e "${GREEN}✅ All prerequisites installed successfully!${NC}\n"
+            return 0
+            ;;
+        *)
+            echo -e "${RED}❌ Operation cancelled. Required dependencies were not installed.${NC}"
+            sleep 1.5
+            return 1
+            ;;
+    esac
+}
+
+install_dependencies() {
+    ensure_dependencies
 }
 
 check_acceleration() {
@@ -308,6 +344,7 @@ EOF
 # 5. Interactive High-Spec 1-Click Menu
 # ------------------------------------------------------------------------------
 one_click_deploy() {
+    ensure_dependencies || return 1
     echo -e "${PURPLE}================================================================${NC}"
     echo -e "${WHITE}⚡ 1-CLICK ENTERPRISE HIGH-SPEC DEPLOYMENT${NC}"
     echo -e " Pre-configured Specs: ${GREEN}16 CPU Cores | 64GB RAM | 128GB Storage${NC}"
@@ -337,6 +374,7 @@ one_click_deploy() {
 # 6. Custom Specification Deploy
 # ------------------------------------------------------------------------------
 custom_deploy() {
+    ensure_dependencies || return 1
     echo -e "${BLUE}================================================================${NC}"
     echo -e "${WHITE}🛠️ CUSTOM CLOUD INSTANCE CONFIGURATION${NC}"
     echo -e "${BLUE}================================================================${NC}"
@@ -381,6 +419,7 @@ custom_deploy() {
 # 7. Connect Machine as Compute Node to INVMC Discord Gateway
 # ------------------------------------------------------------------------------
 connect_node_gateway() {
+    ensure_dependencies || return 1
     echo -e "${GREEN}================================================================${NC}"
     echo -e "${WHITE}🔗 CONNECT MACHINE AS COMPUTE NODE TO INVMC GATEWAY${NC}"
     echo -e "${GREEN}================================================================${NC}"
@@ -536,6 +575,7 @@ AGENT_EOF
 # 8. Manage Local Virtual Machine Instances
 # ------------------------------------------------------------------------------
 manage_instances() {
+    ensure_dependencies || return 1
     echo -e "${CYAN}================================================================${NC}"
     echo -e "${WHITE}📊 ACTIVE & STANDBY CLOUD INSTANCES${NC}"
     echo -e "${CYAN}================================================================${NC}"
@@ -651,9 +691,24 @@ daemon_status_menu() {
 }
 
 # ------------------------------------------------------------------------------
-# 10. Main Menu Loop
+# 10. Main Menu Loop & Direct Execution
 # ------------------------------------------------------------------------------
-install_dependencies
+# Direct CLI execution (e.g. bash qemu_master.sh 1 or bash <(curl ...) 3)
+if [ -n "$1" ]; then
+    case "$1" in
+        1) ensure_dependencies && one_click_deploy ;;
+        2) ensure_dependencies && custom_deploy ;;
+        3) ensure_dependencies && connect_node_gateway ;;
+        4) ensure_dependencies && manage_instances ;;
+        5)
+            check_acceleration
+            echo "Hypervisor Mode: $ACCEL_MODE"
+            ;;
+        6) ensure_dependencies && daemon_status_menu ;;
+        *) echo -e "${RED}Invalid option: $1${NC}" ;;
+    esac
+    exit 0
+fi
 
 while true; do
     clear
@@ -672,19 +727,19 @@ while true; do
     read -p " Select an option [0-6]: " OPTION
 
     case "$OPTION" in
-        1) one_click_deploy ;;
-        2) custom_deploy ;;
-        3) connect_node_gateway ;;
-        4) manage_instances ;;
+        1) ensure_dependencies && one_click_deploy ;;
+        2) ensure_dependencies && custom_deploy ;;
+        3) ensure_dependencies && connect_node_gateway ;;
+        4) ensure_dependencies && manage_instances ;;
         5)
             echo -e "\n${CYAN}System Diagnostics:${NC}"
             check_acceleration
             echo "Hypervisor Mode: $ACCEL_MODE"
-            echo "RAM: $(free -h | grep Mem | awk '{print $3 "/" $2}')"
+            echo "RAM: $(free -h 2>/dev/null | grep Mem | awk '{print $3 "/" $2}')"
             echo "Cores: $(nproc)"
             read -p "Press [Enter] to continue..."
             ;;
-        6) daemon_status_menu ;;
+        6) ensure_dependencies && daemon_status_menu ;;
         0) echo -e "\n${GREEN}Exiting INVMC Cloud Manager.${NC}"; exit 0 ;;
         *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
