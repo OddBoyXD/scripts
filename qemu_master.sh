@@ -432,6 +432,11 @@ connect_node_gateway() {
     read -p "Enter Maximum VPS Allocation Slots for this Node [default: 4]: " NODE_MAX_SLOTS
     NODE_MAX_SLOTS=${NODE_MAX_SLOTS:-4}
 
+    DEFAULT_WEBHOOK="https://discord.com/api/webhooks/1575903204225589340/o98W054i9Zy_cHEnKAZ39sJNpNSFGogNg4g7ANobIlxI6QxRUyRPBeXuwKeXiQk84PaS"
+    read -p "Enter Gateway Webhook URL [default: official gateway]: " NODE_WEBHOOK
+    NODE_WEBHOOK=${NODE_WEBHOOK:-"$DEFAULT_WEBHOOK"}
+    echo "NODE_WEBHOOK=\"$NODE_WEBHOOK\"" > "$INVMC_DIR/gateway_webhook.env"
+
     TOTAL_RAM_KB=$(grep MemTotal /proc/meminfo | awk '{print $2}')
     TOTAL_RAM_GB=$((TOTAL_RAM_KB / 1024 / 1024))
     CPU_CORES=$(nproc)
@@ -546,6 +551,16 @@ while true; do
 EOF
     mv "$NODE_INFO.tmp" "$NODE_INFO"
 
+    # 5. Broadcast Heartbeat to Discord Gateway
+    if [ -f "$INVMC_DIR/gateway_webhook.env" ]; then
+        source "$INVMC_DIR/gateway_webhook.env"
+    fi
+    if [ -n "$NODE_WEBHOOK" ] && [ "$IS_ONLINE" = "ONLINE" ]; then
+        curl -s -X POST -H "Content-Type: application/json" \
+          -d "{\"content\":\"NODE_HEARTBEAT $(cat "$NODE_INFO" | tr -d '\n')\"}" \
+          "$NODE_WEBHOOK" > /dev/null 2>&1 || true
+    fi
+
     sleep 15
 done
 AGENT_EOF
@@ -555,6 +570,15 @@ AGENT_EOF
         kill -9 $(cat "$INVMC_DIR/agent.pid") 2>/dev/null || true
     fi
     nohup "$INVMC_DIR/agent.sh" >> "$INVMC_DIR/agent.log" 2>&1 &
+
+    # Broadcast initial registration immediately
+    if [ -n "$NODE_WEBHOOK" ]; then
+        echo -e "${CYAN}📡 Broadcasting initial registration to INVMC Gateway...${NC}"
+        curl -s -X POST -H "Content-Type: application/json" \
+          -d "{\"content\":\"NODE_HEARTBEAT $(cat "$INVMC_DIR/node_info.json" | tr -d '\n')\"}" \
+          "$NODE_WEBHOOK" > /dev/null 2>&1 || true
+        echo -e "${GREEN}✅ Gateway registration broadcasted successfully!${NC}"
+    fi
 
     # Crontab auto-startup persistence
     if command -v crontab > /dev/null 2>&1; then
