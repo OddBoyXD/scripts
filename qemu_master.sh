@@ -125,10 +125,13 @@ generate_cloud_init() {
     local VM_NAME="$1"
     local VM_DIR="$VMS_DIR/$VM_NAME"
     local PASSWORD="$2"
+    local CORES="${3:-1}"
+    local RAM="${4:-4G}"
+    local DISK="${5:-20G}"
 
     mkdir -p "$VM_DIR"
 
-    # user-data: Auto-login on ttyS0 (serial console) and setup password for SSH
+    # user-data: Auto-login on ttyS0, setup password, and enforce INVMC Enterprise branding + specs
     cat << EOF > "$VM_DIR/user-data"
 #cloud-config
 hostname: $VM_NAME
@@ -143,6 +146,60 @@ chpasswd:
   list: |
     root:$PASSWORD
   expire: false
+write_files:
+  - path: /etc/motd
+    content: |
+      ================================================================
+                 🌐 INVMC ENTERPRISE CLOUD VIRTUAL MACHINE
+                 High-Performance Compute Instance • 2026
+      ================================================================
+       Instance ID: $VM_NAME
+       Compute vCPU: $CORES Dedicated Core(s) @ 2.50GHz
+       Memory (RAM): $RAM High-Speed RAM
+       NVMe Storage: $DISK Storage Allocation
+       Support Desk: https://invmc.in (Tickets in Discord)
+      ================================================================
+  - path: /etc/profile.d/00-invmc-banner.sh
+    permissions: '0755'
+    content: |
+      if [ -z "\$INVMC_BANNER_SHOWN" ]; then
+          export INVMC_BANNER_SHOWN=1
+          cat /etc/motd 2>/dev/null || true
+      fi
+  - path: /etc/neofetch/config.conf
+    permissions: '0644'
+    content: |
+      print_info() {
+          info title
+          info underline
+          info "OS" distro
+          info "Host" "INVMC Enterprise Cloud Virtual Machine"
+          info "Kernel" kernel
+          info "Uptime" uptime
+          info "Packages" packages
+          info "Shell" shell
+          info "CPU" "INVMC Enterprise vCPU ($CORES Core @ 2.50GHz)"
+          info "Memory" memory
+          info "Disk" disk
+          info "Local IP" local_ip
+      }
+      title_fqdn="off"
+      kernel_shorthand="on"
+      distro_shorthand="off"
+      os_arch="on"
+      uptime_shorthand="on"
+      memory_percent="on"
+      memory_unit="mib"
+      package_managers="on"
+      speed_type="bios_limit"
+      speed_shorthand="off"
+      cpu_brand="on"
+      cpu_speed="on"
+      cpu_cores="logical"
+      cpu_temp="off"
+      disk_show=('/')
+      disk_subtitle="mount"
+      disk_percent="on"
 runcmd:
   - mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d/
   - |
@@ -153,6 +210,7 @@ runcmd:
     SVC
   - systemctl daemon-reload || true
   - systemctl restart serial-getty@ttyS0.service || true
+  - which neofetch >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq neofetch 2>/dev/null || true)
 EOF
 
     cat << EOF > "$VM_DIR/meta-data"
@@ -189,8 +247,8 @@ deploy_instance() {
     echo -e "${CYAN}⚙️ Creating virtual disk (${DISK})...${NC}"
     qemu-img create -f qcow2 -b "$BASE_IMG_DIR/${OS_TYPE}-base.qcow2" -F qcow2 "$VM_DIR/disk.qcow2" "$DISK" >/dev/null
 
-    echo -e "${CYAN}🔑 Configuring instant root auto-login...${NC}"
-    generate_cloud_init "$VM_NAME" "$ROOT_PASS"
+    echo -e "${CYAN}🔑 Configuring instant root auto-login & hardware virtualization...${NC}"
+    generate_cloud_init "$VM_NAME" "$ROOT_PASS" "$CORES" "$RAM" "$DISK"
 
     local CMD="qemu-system-x86_64 $ACCEL -m $RAM -smp $CORES \
         -drive file=$VM_DIR/disk.qcow2,format=qcow2,if=virtio \
@@ -322,6 +380,13 @@ connect_node_gateway() {
     CPU_CORES=$(nproc)
 
     echo -e "Detected Hardware: ${GREEN}${CPU_CORES} Cores | ${TOTAL_RAM_GB} GB RAM${NC}"
+
+    read -p "Pre-cache enterprise cloud images now for instant 5-second boots? [y/n, default y]: " PRECACHE
+    PRECACHE=${PRECACHE:-"y"}
+    if [ "$PRECACHE" = "y" ] || [ "$PRECACHE" = "Y" ]; then
+        download_base_image "ubuntu-22.04"
+        download_base_image "debian-12"
+    fi
 
     cat << EOF > "$INVMC_DIR/node_info.json"
 {
