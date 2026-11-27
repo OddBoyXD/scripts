@@ -96,20 +96,35 @@ download_base_image() {
 
     echo -e "${CYAN}📥 Downloading verified enterprise base image for ${WHITE}${OS_TYPE}${NC}..."
     case "$OS_TYPE" in
-        "ubuntu-22.04")
-            curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
+        "ubuntu-26.04")
+            curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/daily/server/current/devel-server-cloudimg-amd64.img" || curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
             ;;
         "ubuntu-24.04")
             curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
             ;;
+        "ubuntu-22.04")
+            curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
+            ;;
+        "debian-13")
+            curl -L -o "$TARGET_FILE" "https://cloud.debian.org/images/cloud/trixie/daily/latest/debian-13-genericcloud-amd64-daily.qcow2" || curl -L -o "$TARGET_FILE" "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+            ;;
         "debian-12")
             curl -L -o "$TARGET_FILE" "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+            ;;
+        "debian-11")
+            curl -L -o "$TARGET_FILE" "https://cloud.debian.org/images/cloud/bullseye/latest/debian-11-genericcloud-amd64.qcow2"
             ;;
         "alpine")
             curl -L -o "$TARGET_FILE" "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.0-x86_64.iso"
             ;;
         "arch")
             curl -L -o "$TARGET_FILE" "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+            ;;
+        "fedora-41")
+            curl -L -o "$TARGET_FILE" "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-41-1.4.x86_64.qcow2"
+            ;;
+        "rocky-9")
+            curl -L -o "$TARGET_FILE" "https://download.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2"
             ;;
         *)
             curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
