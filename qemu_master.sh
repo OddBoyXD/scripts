@@ -599,10 +599,16 @@ EOF
     if [ -f "$INVMC_DIR/gateway_webhook.env" ]; then
         source "$INVMC_DIR/gateway_webhook.env"
     fi
-    if [ -n "$NODE_WEBHOOK" ] && [ "$IS_ONLINE" = "ONLINE" ]; then
-        curl -s -X POST -H "Content-Type: application/json" \
-          -d "{\"content\":\"NODE_HEARTBEAT $(cat "$NODE_INFO" | tr -d '\n')\"}" \
-          "$NODE_WEBHOOK" > /dev/null 2>&1 || true
+    if [ -n "$NODE_WEBHOOK" ] && [ "$IS_ONLINE" = "ONLINE" ] && [ -f "$NODE_INFO" ]; then
+        HB_PAYLOAD=""
+        if command -v python3 &>/dev/null; then
+            HB_PAYLOAD=$(python3 -c "import json, sys; print(json.dumps({'content': 'NODE_HEARTBEAT ' + open('$NODE_INFO').read()}))" 2>/dev/null || true)
+        fi
+        if [ -z "$HB_PAYLOAD" ]; then
+            ESC_JSON=$(sed 's/"/\\"/g' "$NODE_INFO" | tr -d '\n\r')
+            HB_PAYLOAD="{\"content\":\"NODE_HEARTBEAT $ESC_JSON\"}"
+        fi
+        curl -s -X POST -H "Content-Type: application/json" -d "$HB_PAYLOAD" "$NODE_WEBHOOK" > /dev/null 2>&1 || true
     fi
 
     sleep 15
@@ -618,9 +624,15 @@ AGENT_EOF
     # Broadcast initial registration immediately
     if [ -n "$NODE_WEBHOOK" ]; then
         echo -e "${CYAN}📡 Broadcasting initial registration to INVMC Gateway...${NC}"
-        curl -s -X POST -H "Content-Type: application/json" \
-          -d "{\"content\":\"NODE_HEARTBEAT $(cat "$INVMC_DIR/node_info.json" | tr -d '\n')\"}" \
-          "$NODE_WEBHOOK" > /dev/null 2>&1 || true
+        INIT_PAYLOAD=""
+        if command -v python3 &>/dev/null; then
+            INIT_PAYLOAD=$(python3 -c "import json, sys; print(json.dumps({'content': 'NODE_HEARTBEAT ' + open('$INVMC_DIR/node_info.json').read()}))" 2>/dev/null || true)
+        fi
+        if [ -z "$INIT_PAYLOAD" ]; then
+            ESC_JSON=$(sed 's/"/\\"/g' "$INVMC_DIR/node_info.json" | tr -d '\n\r')
+            INIT_PAYLOAD="{\"content\":\"NODE_HEARTBEAT $ESC_JSON\"}"
+        fi
+        curl -s -X POST -H "Content-Type: application/json" -d "$INIT_PAYLOAD" "$NODE_WEBHOOK" > /dev/null 2>&1 || true
         echo -e "${GREEN}✅ Gateway registration broadcasted successfully!${NC}"
     fi
 
