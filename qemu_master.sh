@@ -108,6 +108,9 @@ download_base_image() {
         "alpine")
             curl -L -o "$TARGET_FILE" "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.0-x86_64.iso"
             ;;
+        "arch")
+            curl -L -o "$TARGET_FILE" "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2"
+            ;;
         *)
             curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
             ;;
@@ -237,11 +240,24 @@ one_click_deploy() {
     echo -e " Pre-configured Specs: ${GREEN}16 CPU Cores | 64GB RAM | 128GB Storage${NC}"
     echo -e " Auto-Login Mode:      ${CYAN}Passwordless Root Console (Direct Enter)${NC}"
     echo -e "${PURPLE}================================================================${NC}"
+    echo -e "Select Operating System Image:"
+    echo -e "  [1] ${CYAN}Ubuntu 22.04 LTS (Jammy)${NC} [Default]"
+    echo -e "  [2] ${CYAN}Ubuntu 24.04 LTS (Noble)${NC}"
+    echo -e "  [3] ${CYAN}Debian 12 (Bookworm)${NC}"
+    echo -e "  [4] ${CYAN}Alpine Linux 3.20 (Minimal)${NC}"
+    echo -e "  [5] ${CYAN}Arch Linux (Cloud)${NC}"
+    read -p "Select OS image [1-5, default 1]: " OS_SEL
+    case "$OS_SEL" in
+        2) OS_TYPE="ubuntu-24.04" ;;
+        3) OS_TYPE="debian-12" ;;
+        4) OS_TYPE="alpine" ;;
+        5) OS_TYPE="arch" ;;
+        *) OS_TYPE="ubuntu-22.04" ;;
+    esac
 
-    read -p "Press [ENTER] to initialize and boot immediately (or Ctrl+C to cancel)..." CONFIRM
     local VM_ID="invmc-highspec-$RANDOM"
     local SSH_P="2222"
-    deploy_instance "$VM_ID" "16" "64G" "128G" "ubuntu-22.04" "$SSH_P" "invmcroot2026" "false"
+    deploy_instance "$VM_ID" "16" "64G" "128G" "$OS_TYPE" "$SSH_P" "invmcroot2026" "false"
 }
 
 # ------------------------------------------------------------------------------
@@ -261,14 +277,18 @@ custom_deploy() {
     read -p "Enter Storage (e.g., 20G, 50G, 100G) [default: 50G]: " DISK
     DISK=${DISK:-50G}
 
-    echo "Select Operating System:"
-    echo "  1) Ubuntu 22.04 LTS (Recommended)"
-    echo "  2) Ubuntu 24.04 LTS"
+    echo "Select Operating System Image:"
+    echo "  1) Ubuntu 22.04 LTS (Jammy) [Recommended]"
+    echo "  2) Ubuntu 24.04 LTS (Noble)"
     echo "  3) Debian 12 (Bookworm)"
-    read -p "Select [1-3, default 1]: " OS_CHOICE
+    echo "  4) Alpine Linux 3.20 (Minimal)"
+    echo "  5) Arch Linux (Cloud)"
+    read -p "Select [1-5, default 1]: " OS_CHOICE
     case "$OS_CHOICE" in
         2) OS_TYPE="ubuntu-24.04" ;;
         3) OS_TYPE="debian-12" ;;
+        4) OS_TYPE="alpine" ;;
+        5) OS_TYPE="arch" ;;
         *) OS_TYPE="ubuntu-22.04" ;;
     esac
 
