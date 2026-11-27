@@ -276,6 +276,31 @@ EOF
     fi
 }
 
+find_free_port() {
+    local PORT="${1:-2224}"
+    while true; do
+        local IN_USE=0
+        if ss -tuln 2>/dev/null | grep -qE "(:|\])${PORT}\b"; then
+            IN_USE=1
+        elif netstat -tuln 2>/dev/null | grep -qE "(:|\])${PORT}\b"; then
+            IN_USE=1
+        elif lsof -i :"$PORT" 2>/dev/null | grep -q LISTEN; then
+            IN_USE=1
+        elif (echo > /dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then
+            IN_USE=1
+        fi
+
+        if [ "$IN_USE" -eq 0 ]; then
+            echo "$PORT"
+            return 0
+        fi
+        PORT=$((PORT + 1))
+        if [ "$PORT" -gt 65535 ]; then
+            PORT=10022
+        fi
+    done
+}
+
 # ------------------------------------------------------------------------------
 # 4. Launch Virtual Machine Instance
 # ------------------------------------------------------------------------------
@@ -285,7 +310,8 @@ deploy_instance() {
     local RAM="$3"
     local DISK="$4"
     local OS_TYPE="$5"
-    local SSH_PORT="$6"
+    local RAW_PORT="${6:-2224}"
+    local SSH_PORT=$(find_free_port "$RAW_PORT")
     local ROOT_PASS="$7"
     local IS_BACKGROUND="$8"
 
@@ -304,7 +330,7 @@ deploy_instance() {
     local CMD="qemu-system-x86_64 $ACCEL -m $RAM -smp $CORES \
         -drive file=$VM_DIR/disk.qcow2,format=qcow2,if=virtio \
         -drive file=$VM_DIR/seed.img,format=raw,if=virtio \
-        -netdev user,id=net0,hostfwd=tcp::$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
+        -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
         -nographic"
 
     # Save VM configuration
@@ -366,8 +392,26 @@ one_click_deploy() {
     esac
 
     local VM_ID="invmc-highspec-$RANDOM"
-    local SSH_P="2222"
-    deploy_instance "$VM_ID" "16" "64G" "128G" "$OS_TYPE" "$SSH_P" "invmcroot2026" "false"
+    local SSH_P=$(find_free_port 2224)
+
+    local TOTAL_RAM_KB=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}')
+    local TOTAL_RAM_GB=$((TOTAL_RAM_KB / 1024 / 1024))
+    local DEPLOY_RAM="64G"
+    local DEPLOY_CORES="16"
+
+    if [ "$TOTAL_RAM_GB" -lt 16 ]; then
+        if [ "$TOTAL_RAM_GB" -ge 8 ]; then
+            DEPLOY_RAM="6G"
+        elif [ "$TOTAL_RAM_GB" -ge 4 ]; then
+            DEPLOY_RAM="3G"
+        else
+            DEPLOY_RAM="1G"
+        fi
+        DEPLOY_CORES=$(nproc 2>/dev/null || echo 2)
+        echo -e "${YELLOW}ℹ️ Host memory is ${TOTAL_RAM_GB}GB. Auto-optimized to ${DEPLOY_CORES} Cores / ${DEPLOY_RAM} RAM for smooth execution.${NC}"
+    fi
+
+    deploy_instance "$VM_ID" "$DEPLOY_CORES" "$DEPLOY_RAM" "128G" "$OS_TYPE" "$SSH_P" "invmcroot2026" "false"
 }
 
 # ------------------------------------------------------------------------------
@@ -404,7 +448,7 @@ custom_deploy() {
     esac
 
     local VM_ID="invmc-custom-$RANDOM"
-    local SSH_P="2223"
+    local SSH_P=$(find_free_port 2225)
 
     echo ""
     read -p "Run in background or enter direct console? [b = background / c = console, default c]: " MODE
@@ -637,10 +681,11 @@ manage_instances() {
             if [ -f "$VMS_DIR/$TARGET/vm.info" ]; then
                 source "$VMS_DIR/$TARGET/vm.info"
                 check_acceleration
+                SSH_PORT=$(find_free_port "${SSH_PORT:-2224}")
                 local CMD="qemu-system-x86_64 $ACCEL -m $RAM -smp $CORES \
                     -drive file=$VMS_DIR/$TARGET/disk.qcow2,format=qcow2,if=virtio \
                     -drive file=$VMS_DIR/$TARGET/seed.img,format=raw,if=virtio \
-                    -netdev user,id=net0,hostfwd=tcp::$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
+                    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
                     -nographic"
                 nohup $CMD > "$VMS_DIR/$TARGET/qemu.log" 2>&1 &
                 echo $! > "$VMS_DIR/$TARGET/qemu.pid"
