@@ -390,11 +390,15 @@ connect_node_gateway() {
     read -p "Enter Node Cluster Identifier [default: Cluster-01]: " NODE_TAG
     NODE_TAG=${NODE_TAG:-"Cluster-01"}
 
+    read -p "Enter Maximum VPS Allocation Slots for this Node [default: 4]: " NODE_MAX_SLOTS
+    NODE_MAX_SLOTS=${NODE_MAX_SLOTS:-4}
+
     TOTAL_RAM_KB=$(grep MemTotal /proc/meminfo | awk '{print $2}')
     TOTAL_RAM_GB=$((TOTAL_RAM_KB / 1024 / 1024))
     CPU_CORES=$(nproc)
 
     echo -e "Detected Hardware: ${GREEN}${CPU_CORES} Cores | ${TOTAL_RAM_GB} GB RAM${NC}"
+    echo -e "Allocation Slots:  ${CYAN}${NODE_MAX_SLOTS} Maximum Simultaneous Instances${NC}"
 
     read -p "Pre-cache enterprise cloud images now for instant 5-second boots? [y/n, default y]: " PRECACHE
     PRECACHE=${PRECACHE:-"y"}
@@ -408,6 +412,7 @@ connect_node_gateway() {
   "node_id": "$NODE_TAG",
   "cores": $CPU_CORES,
   "ram_gb": $TOTAL_RAM_GB,
+  "max_slots": $NODE_MAX_SLOTS,
   "status": "ONLINE",
   "connected_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 }
@@ -478,16 +483,19 @@ while true; do
         NODE_TAG=$(grep '"node_id"' "$NODE_INFO" | head -1 | awk -F '"' '{print $4}')
         NODE_CORES=$(grep '"cores"' "$NODE_INFO" | head -1 | awk -F ':' '{print $2}' | tr -d ' ,')
         NODE_RAM=$(grep '"ram_gb"' "$NODE_INFO" | head -1 | awk -F ':' '{print $2}' | tr -d ' ,')
+        NODE_MAX_SLOTS=$(grep '"max_slots"' "$NODE_INFO" | head -1 | awk -F ':' '{print $2}' | tr -d ' ,')
     fi
     NODE_TAG=${NODE_TAG:-"Cluster-01"}
     NODE_CORES=${NODE_CORES:-$(nproc)}
     NODE_RAM=${NODE_RAM:-8}
+    NODE_MAX_SLOTS=${NODE_MAX_SLOTS:-4}
 
     cat << EOF > "$NODE_INFO.tmp"
 {
   "node_id": "$NODE_TAG",
   "cores": $NODE_CORES,
   "ram_gb": $NODE_RAM,
+  "max_slots": $NODE_MAX_SLOTS,
   "status": "$IS_ONLINE",
   "cpu_usage_pct": $CPU_USAGE,
   "free_ram_mb": $FREE_RAM_MB,
