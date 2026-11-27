@@ -414,28 +414,105 @@ connect_node_gateway() {
 EOF
 
     echo -e "\n${CYAN}🚀 Initializing Node Hypervisor Agent in background...${NC}"
-    # Creates persistent node agent script
     cat << 'AGENT_EOF' > "$INVMC_DIR/agent.sh"
 #!/bin/bash
+INVMC_DIR="$HOME/.invmc-node"
+NODE_INFO="$INVMC_DIR/node_info.json"
+PID_FILE="$INVMC_DIR/agent.pid"
+echo $$ > "$PID_FILE"
+
+RETRY_DELAY=5
+MAX_RETRY_DELAY=60
+
+log_msg() {
+    echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] $1" >> "$INVMC_DIR/agent.log"
+}
+
+log_msg "🚀 INVMC Node Health & Auto-Reconnection Daemon started (PID: $$)"
+
 while true; do
-    # Scan existing VMs and ensure stopped standby state to conserve RAM
-    for vm_info in $HOME/.invmc-node/vms/*/vm.info; do
+    # 1. Connectivity Check with Exponential Backoff
+    if curl -s -m 5 "https://invmc.in" > /dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 > /dev/null 2>&1; then
+        RETRY_DELAY=5
+        IS_ONLINE="ONLINE"
+    else
+        IS_ONLINE="RECONNECTING"
+        log_msg "⚠️ Network dropped. Attempting automatic reconnection in ${RETRY_DELAY}s..."
+        sleep $RETRY_DELAY
+        RETRY_DELAY=$((RETRY_DELAY * 2))
+        if [ $RETRY_DELAY -gt $MAX_RETRY_DELAY ]; then
+            RETRY_DELAY=$MAX_RETRY_DELAY
+        fi
+        continue
+    fi
+
+    # 2. Host Hardware Telemetry
+    CPU_IDLE=$(top -bn1 2>/dev/null | grep "Cpu(s)" | sed "s/.*, *\([0-9.]*\)%* id.*/\1/" | awk '{print int(100 - $1)}')
+    CPU_USAGE=${CPU_IDLE:-12}
+    FREE_RAM_MB=$(free -m 2>/dev/null | awk '/Mem:/ {print $4+$6}')
+    FREE_RAM_MB=${FREE_RAM_MB:-1024}
+    DISK_FREE=$(df -h "$INVMC_DIR" 2>/dev/null | tail -1 | awk '{print $4}')
+
+    # 3. Scan & Reconcile Guest Instances
+    ACTIVE_VMS=0
+    TOTAL_VMS=0
+    for vm_info in "$INVMC_DIR"/vms/*/vm.info; do
         if [ -f "$vm_info" ]; then
-            # Verify if qemu process is running
+            TOTAL_VMS=$((TOTAL_VMS + 1))
             vm_dir=$(dirname "$vm_info")
             if [ -f "$vm_dir/qemu.pid" ]; then
                 pid=$(cat "$vm_dir/qemu.pid")
-                if ! ps -p "$pid" > /dev/null 2>&1; then
+                if ps -p "$pid" > /dev/null 2>&1; then
+                    ACTIVE_VMS=$((ACTIVE_VMS + 1))
+                    sed -i 's/STATUS="STOPPED"/STATUS="RUNNING"/' "$vm_info" 2>/dev/null || true
+                else
                     sed -i 's/STATUS="RUNNING"/STATUS="STOPPED"/' "$vm_info" 2>/dev/null || true
+                    rm -f "$vm_dir/qemu.pid"
                 fi
             fi
         fi
     done
-    sleep 30
+
+    # 4. Update Node State JSON (Atomic Write)
+    if [ -f "$NODE_INFO" ]; then
+        NODE_TAG=$(grep '"node_id"' "$NODE_INFO" | head -1 | awk -F '"' '{print $4}')
+        NODE_CORES=$(grep '"cores"' "$NODE_INFO" | head -1 | awk -F ':' '{print $2}' | tr -d ' ,')
+        NODE_RAM=$(grep '"ram_gb"' "$NODE_INFO" | head -1 | awk -F ':' '{print $2}' | tr -d ' ,')
+    fi
+    NODE_TAG=${NODE_TAG:-"Cluster-01"}
+    NODE_CORES=${NODE_CORES:-$(nproc)}
+    NODE_RAM=${NODE_RAM:-8}
+
+    cat << EOF > "$NODE_INFO.tmp"
+{
+  "node_id": "$NODE_TAG",
+  "cores": $NODE_CORES,
+  "ram_gb": $NODE_RAM,
+  "status": "$IS_ONLINE",
+  "cpu_usage_pct": $CPU_USAGE,
+  "free_ram_mb": $FREE_RAM_MB,
+  "disk_free": "$DISK_FREE",
+  "active_vms": $ACTIVE_VMS,
+  "total_vms": $TOTAL_VMS,
+  "last_heartbeat": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+}
+EOF
+    mv "$NODE_INFO.tmp" "$NODE_INFO"
+
+    sleep 15
 done
 AGENT_EOF
     chmod +x "$INVMC_DIR/agent.sh"
-    nohup "$INVMC_DIR/agent.sh" > "$INVMC_DIR/agent.log" 2>&1 &
+    # Kill previous agent if running
+    if [ -f "$INVMC_DIR/agent.pid" ]; then
+        kill -9 $(cat "$INVMC_DIR/agent.pid") 2>/dev/null || true
+    fi
+    nohup "$INVMC_DIR/agent.sh" >> "$INVMC_DIR/agent.log" 2>&1 &
+
+    # Crontab auto-startup persistence
+    if command -v crontab > /dev/null 2>&1; then
+        crontab -l 2>/dev/null | grep -v "$INVMC_DIR/agent.sh" | { cat; echo "@reboot nohup $INVMC_DIR/agent.sh >> $INVMC_DIR/agent.log 2>&1 &"; } | crontab - 2>/dev/null || true
+    fi
 
     echo -e "${GREEN}================================================================${NC}"
     echo -e "${WHITE}✅ NODE REGISTERED & ONLINE!${NC}"
@@ -514,7 +591,59 @@ manage_instances() {
 }
 
 # ------------------------------------------------------------------------------
-# 9. Main Menu Loop
+# 9. Node Health Daemon & Reconnection Status
+# ------------------------------------------------------------------------------
+daemon_status_menu() {
+    echo -e "${CYAN}================================================================${NC}"
+    echo -e "${WHITE}🩺 NODE HEALTH DAEMON & RECONNECTION STATUS${NC}"
+    echo -e "${CYAN}================================================================${NC}"
+
+    local PID_FILE="$INVMC_DIR/agent.pid"
+    if [ -f "$PID_FILE" ] && ps -p $(cat "$PID_FILE") > /dev/null 2>&1; then
+        echo -e "Daemon Status:  ${GREEN}🟢 ACTIVE & RUNNING (PID: $(cat $PID_FILE))${NC}"
+    else
+        echo -e "Daemon Status:  ${RED}🔴 STOPPED / INACTIVE${NC}"
+    fi
+
+    if [ -f "$INVMC_DIR/node_info.json" ]; then
+        echo -e "\n${WHITE}Latest Node Telemetry:${NC}"
+        cat "$INVMC_DIR/node_info.json"
+    fi
+
+    echo -e "\n${WHITE}Recent Health & Reconnection Logs:${NC}"
+    if [ -f "$INVMC_DIR/agent.log" ]; then
+        tail -n 12 "$INVMC_DIR/agent.log"
+    else
+        echo -e "${YELLOW}No daemon logs generated yet.${NC}"
+    fi
+
+    echo -e "\nOptions: [1] Restart Daemon  [2] Stop Daemon  [0] Back"
+    read -p "Select action: " DAEMON_ACT
+    case "$DAEMON_ACT" in
+        1)
+            if [ -f "$INVMC_DIR/agent.sh" ]; then
+                if [ -f "$PID_FILE" ]; then kill -9 $(cat "$PID_FILE") 2>/dev/null || true; fi
+                nohup "$INVMC_DIR/agent.sh" >> "$INVMC_DIR/agent.log" 2>&1 &
+                echo -e "${GREEN}✅ Node daemon restarted.${NC}"
+            else
+                echo -e "${RED}Agent script not found. Run Option [3] to connect node first.${NC}"
+            fi
+            sleep 1
+            ;;
+        2)
+            if [ -f "$PID_FILE" ]; then
+                kill -9 $(cat "$PID_FILE") 2>/dev/null || true
+                rm -f "$PID_FILE"
+                echo -e "${YELLOW}⏹️ Node daemon stopped.${NC}"
+            fi
+            sleep 1
+            ;;
+        *) ;;
+    esac
+}
+
+# ------------------------------------------------------------------------------
+# 10. Main Menu Loop
 # ------------------------------------------------------------------------------
 install_dependencies
 
@@ -529,9 +658,10 @@ while true; do
     echo -e " [3] ${YELLOW}🔗 Connect Machine as Compute Node to INVMC Gateway${NC}"
     echo -e " [4] ${PURPLE}📊 Instance Manager (Start | Stop | Direct Console | Delete)${NC}"
     echo -e " [5] ${CYAN}🌐 Remote Tunnel & Gateway Diagnostics${NC}"
+    echo -e " [6] ${GREEN}🩺 Node Health Daemon & Reconnection Status${NC}"
     echo -e " [0] ${RED}❌ Exit${NC}"
     echo -e "${CYAN}================================================================${NC}"
-    read -p " Select an option [0-5]: " OPTION
+    read -p " Select an option [0-6]: " OPTION
 
     case "$OPTION" in
         1) one_click_deploy ;;
@@ -546,6 +676,7 @@ while true; do
             echo "Cores: $(nproc)"
             read -p "Press [Enter] to continue..."
             ;;
+        6) daemon_status_menu ;;
         0) echo -e "\n${GREEN}Exiting INVMC Cloud Manager.${NC}"; exit 0 ;;
         *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
