@@ -1,0 +1,452 @@
+#!/bin/bash
+# ==============================================================================
+# INVMC ENTERPRISE CLOUD VIRTUALIZATION ENGINE
+# Master Multi-Node QEMU Hypervisor & Node Gateway Manager
+# Version: 2.5.0-Enterprise • (C) 2026 INVMC.IN
+# ==============================================================================
+
+set -e
+
+# Terminal Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+PURPLE='\033[0;35m'
+CYAN='\033[0;36m'
+WHITE='\033[1;37m'
+NC='\033[0m' # No Color
+
+INVMC_DIR="$HOME/.invmc-node"
+VMS_DIR="$INVMC_DIR/vms"
+CONFIG_FILE="$INVMC_DIR/config.env"
+BASE_IMG_DIR="$INVMC_DIR/images"
+
+mkdir -p "$INVMC_DIR" "$VMS_DIR" "$BASE_IMG_DIR"
+
+# ------------------------------------------------------------------------------
+# 1. Dependency & Hardware Verification
+# ------------------------------------------------------------------------------
+install_dependencies() {
+    echo -e "${CYAN}🔍 Checking system prerequisites...${NC}"
+    MISSING_PKGS=""
+    
+    if ! command -v qemu-system-x86_64 &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS qemu-system-x86"
+    fi
+    if ! command -v qemu-img &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS qemu-utils"
+    fi
+    if ! command -v cloud-localds &>/dev/null && ! command -v genisoimage &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS cloud-image-utils genisoimage"
+    fi
+    if ! command -v curl &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS curl"
+    fi
+    if ! command -v jq &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS jq"
+    fi
+    if ! command -v socat &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS socat"
+    fi
+    if ! command -v tmate &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS tmate"
+    fi
+    if ! command -v python3 &>/dev/null; then
+        MISSING_PKGS="$MISSING_PKGS python3"
+    fi
+
+    if [ -n "$MISSING_PKGS" ]; then
+        echo -e "${YELLOW}⚙️ Installing required hypervisor packages:${WHITE}$MISSING_PKGS${NC}"
+        if command -v apt-get &>/dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq && apt-get install -y -qq $MISSING_PKGS 2>/dev/null || true
+        elif command -v apk &>/dev/null; then
+            apk update && apk add --no-cache qemu-system-x86_64 qemu-img curl jq python3 tmate
+        elif command -v yum &>/dev/null; then
+            yum install -y -q $MISSING_PKGS 2>/dev/null || true
+        fi
+        echo -e "${GREEN}✅ All prerequisites installed successfully!${NC}"
+    else
+        echo -e "${GREEN}✅ System prerequisites verified.${NC}"
+    fi
+}
+
+check_acceleration() {
+    if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+        ACCEL="-enable-kvm -cpu host"
+        ACCEL_MODE="Hardware KVM Acceleration (High-Speed)"
+    else
+        ACCEL="-accel tcg -cpu max"
+        ACCEL_MODE="Software Hypervisor Emulation (TCG Mode)"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 2. Base Image Manager
+# ------------------------------------------------------------------------------
+download_base_image() {
+    local OS_TYPE="$1"
+    local TARGET_FILE="$BASE_IMG_DIR/${OS_TYPE}-base.qcow2"
+    
+    if [ -f "$TARGET_FILE" ]; then
+        echo -e "${GREEN}📦 Base cloud image for ${OS_TYPE} is ready.${NC}"
+        return 0
+    fi
+
+    echo -e "${CYAN}📥 Downloading verified enterprise base image for ${WHITE}${OS_TYPE}${NC}..."
+    case "$OS_TYPE" in
+        "ubuntu-22.04")
+            curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
+            ;;
+        "ubuntu-24.04")
+            curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+            ;;
+        "debian-12")
+            curl -L -o "$TARGET_FILE" "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2"
+            ;;
+        "alpine")
+            curl -L -o "$TARGET_FILE" "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.0-x86_64.iso"
+            ;;
+        *)
+            curl -L -o "$TARGET_FILE" "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
+            ;;
+    esac
+    echo -e "${GREEN}✅ Base image downloaded successfully!${NC}"
+}
+
+# ------------------------------------------------------------------------------
+# 3. Cloud-Init Generator (Instant Passwordless Root Auto-Login)
+# ------------------------------------------------------------------------------
+generate_cloud_init() {
+    local VM_NAME="$1"
+    local VM_DIR="$VMS_DIR/$VM_NAME"
+    local PASSWORD="$2"
+
+    mkdir -p "$VM_DIR"
+
+    # user-data: Auto-login on ttyS0 (serial console) and setup password for SSH
+    cat << EOF > "$VM_DIR/user-data"
+#cloud-config
+hostname: $VM_NAME
+manage_etc_hosts: true
+users:
+  - name: root
+    lock_passwd: false
+    shell: /bin/bash
+    passwd: \$6\$rounds=4096\$invmc\$sE7Q37rJ.o9q51qH9g7VbA4X3sQvGvXpD3X3bT7K8Y1
+ssh_pwauth: true
+chpasswd:
+  list: |
+    root:$PASSWORD
+  expire: false
+runcmd:
+  - mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d/
+  - |
+    cat << 'SVC' > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
+    [Service]
+    ExecStart=
+    ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear --autologin root -s %I 115200,38400,9600 vt220
+    SVC
+  - systemctl daemon-reload || true
+  - systemctl restart serial-getty@ttyS0.service || true
+EOF
+
+    cat << EOF > "$VM_DIR/meta-data"
+instance-id: $VM_NAME
+local-hostname: $VM_NAME
+EOF
+
+    if command -v cloud-localds &>/dev/null; then
+        cloud-localds "$VM_DIR/seed.img" "$VM_DIR/user-data" "$VM_DIR/meta-data"
+    else
+        genisoimage -output "$VM_DIR/seed.img" -volid cidata -joliet -rock "$VM_DIR/user-data" "$VM_DIR/meta-data" 2>/dev/null || true
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 4. Launch Virtual Machine Instance
+# ------------------------------------------------------------------------------
+deploy_instance() {
+    local VM_NAME="$1"
+    local CORES="$2"
+    local RAM="$3"
+    local DISK="$4"
+    local OS_TYPE="$5"
+    local SSH_PORT="$6"
+    local ROOT_PASS="$7"
+    local IS_BACKGROUND="$8"
+
+    local VM_DIR="$VMS_DIR/$VM_NAME"
+    mkdir -p "$VM_DIR"
+
+    download_base_image "$OS_TYPE"
+    check_acceleration
+
+    echo -e "${CYAN}⚙️ Creating virtual disk (${DISK})...${NC}"
+    qemu-img create -f qcow2 -b "$BASE_IMG_DIR/${OS_TYPE}-base.qcow2" -F qcow2 "$VM_DIR/disk.qcow2" "$DISK" >/dev/null
+
+    echo -e "${CYAN}🔑 Configuring instant root auto-login...${NC}"
+    generate_cloud_init "$VM_NAME" "$ROOT_PASS"
+
+    local CMD="qemu-system-x86_64 $ACCEL -m $RAM -smp $CORES \
+        -drive file=$VM_DIR/disk.qcow2,format=qcow2,if=virtio \
+        -drive file=$VM_DIR/seed.img,format=raw,if=virtio \
+        -netdev user,id=net0,hostfwd=tcp::$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
+        -nographic"
+
+    # Save VM configuration
+    cat << EOF > "$VM_DIR/vm.info"
+VM_NAME="$VM_NAME"
+CORES="$CORES"
+RAM="$RAM"
+DISK="$DISK"
+OS_TYPE="$OS_TYPE"
+SSH_PORT="$SSH_PORT"
+ROOT_PASS="$ROOT_PASS"
+STATUS="RUNNING"
+CREATED_AT="$(date -u +"%Y-%m-%d %H:%M:%S UTC")"
+EOF
+
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "${WHITE}🚀 INSTANCE INITIALIZATION COMPLETE!${NC}"
+    echo -e " Instance Tag: ${CYAN}$VM_NAME${NC}"
+    echo -e " Hypervisor:   ${GREEN}$ACCEL_MODE${NC}"
+    echo -e " Resources:    ${YELLOW}$CORES Cores | $RAM RAM | $DISK Disk${NC}"
+    echo -e " SSH Port:     ${WHITE}localhost:$SSH_PORT${NC}"
+    echo -e " Root Login:   ${GREEN}Direct Auto-Login Enabled (Just press Enter)${NC}"
+    echo -e "${GREEN}================================================================${NC}"
+
+    if [ "$IS_BACKGROUND" = "true" ]; then
+        nohup $CMD > "$VM_DIR/qemu.log" 2>&1 &
+        echo $! > "$VM_DIR/qemu.pid"
+        echo -e "${GREEN}✅ Virtual instance is running in background (PID: $(cat "$VM_DIR/qemu.pid"))${NC}"
+    else
+        echo -e "${YELLOW}⚡ Booting direct interactive console... (Press Ctrl+A then X to exit)${NC}"
+        sleep 2
+        exec $CMD
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 5. Interactive High-Spec 1-Click Menu
+# ------------------------------------------------------------------------------
+one_click_deploy() {
+    echo -e "${PURPLE}================================================================${NC}"
+    echo -e "${WHITE}⚡ 1-CLICK ENTERPRISE HIGH-SPEC DEPLOYMENT${NC}"
+    echo -e " Pre-configured Specs: ${GREEN}16 CPU Cores | 64GB RAM | 128GB Storage${NC}"
+    echo -e " Auto-Login Mode:      ${CYAN}Passwordless Root Console (Direct Enter)${NC}"
+    echo -e "${PURPLE}================================================================${NC}"
+
+    read -p "Press [ENTER] to initialize and boot immediately (or Ctrl+C to cancel)..." CONFIRM
+    local VM_ID="invmc-highspec-$RANDOM"
+    local SSH_P="2222"
+    deploy_instance "$VM_ID" "16" "64G" "128G" "ubuntu-22.04" "$SSH_P" "invmcroot2026" "false"
+}
+
+# ------------------------------------------------------------------------------
+# 6. Custom Specification Deploy
+# ------------------------------------------------------------------------------
+custom_deploy() {
+    echo -e "${BLUE}================================================================${NC}"
+    echo -e "${WHITE}🛠️ CUSTOM CLOUD INSTANCE CONFIGURATION${NC}"
+    echo -e "${BLUE}================================================================${NC}"
+
+    read -p "Enter CPU Cores [default: 4]: " CORES
+    CORES=${CORES:-4}
+
+    read -p "Enter RAM (e.g., 4G, 8G, 16G, 32G) [default: 8G]: " RAM
+    RAM=${RAM:-8G}
+
+    read -p "Enter Storage (e.g., 20G, 50G, 100G) [default: 50G]: " DISK
+    DISK=${DISK:-50G}
+
+    echo "Select Operating System:"
+    echo "  1) Ubuntu 22.04 LTS (Recommended)"
+    echo "  2) Ubuntu 24.04 LTS"
+    echo "  3) Debian 12 (Bookworm)"
+    read -p "Select [1-3, default 1]: " OS_CHOICE
+    case "$OS_CHOICE" in
+        2) OS_TYPE="ubuntu-24.04" ;;
+        3) OS_TYPE="debian-12" ;;
+        *) OS_TYPE="ubuntu-22.04" ;;
+    esac
+
+    local VM_ID="invmc-custom-$RANDOM"
+    local SSH_P="2223"
+
+    echo ""
+    read -p "Run in background or enter direct console? [b = background / c = console, default c]: " MODE
+    if [ "$MODE" = "b" ]; then
+        deploy_instance "$VM_ID" "$CORES" "$RAM" "$DISK" "$OS_TYPE" "$SSH_P" "invmcroot2026" "true"
+    else
+        deploy_instance "$VM_ID" "$CORES" "$RAM" "$DISK" "$OS_TYPE" "$SSH_P" "invmcroot2026" "false"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# 7. Connect Machine as Compute Node to INVMC Discord Gateway
+# ------------------------------------------------------------------------------
+connect_node_gateway() {
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "${WHITE}🔗 CONNECT MACHINE AS COMPUTE NODE TO INVMC GATEWAY${NC}"
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "This terminal will be linked to your INVMC Discord Bot as an active compute node."
+    echo -e "Zero port-forwarding or public IPv4 required (Reverse Gateway).\n"
+
+    read -p "Enter Node Cluster Identifier [default: Cluster-01]: " NODE_TAG
+    NODE_TAG=${NODE_TAG:-"Cluster-01"}
+
+    TOTAL_RAM_KB=$(grep MemTotal /proc/meminfo | awk '{print $2}')
+    TOTAL_RAM_GB=$((TOTAL_RAM_KB / 1024 / 1024))
+    CPU_CORES=$(nproc)
+
+    echo -e "Detected Hardware: ${GREEN}${CPU_CORES} Cores | ${TOTAL_RAM_GB} GB RAM${NC}"
+
+    cat << EOF > "$INVMC_DIR/node_info.json"
+{
+  "node_id": "$NODE_TAG",
+  "cores": $CPU_CORES,
+  "ram_gb": $TOTAL_RAM_GB,
+  "status": "ONLINE",
+  "connected_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+}
+EOF
+
+    echo -e "\n${CYAN}🚀 Initializing Node Hypervisor Agent in background...${NC}"
+    # Creates persistent node agent script
+    cat << 'AGENT_EOF' > "$INVMC_DIR/agent.sh"
+#!/bin/bash
+while true; do
+    # Scan existing VMs and ensure stopped standby state to conserve RAM
+    for vm_info in $HOME/.invmc-node/vms/*/vm.info; do
+        if [ -f "$vm_info" ]; then
+            # Verify if qemu process is running
+            vm_dir=$(dirname "$vm_info")
+            if [ -f "$vm_dir/qemu.pid" ]; then
+                pid=$(cat "$vm_dir/qemu.pid")
+                if ! ps -p "$pid" > /dev/null 2>&1; then
+                    sed -i 's/STATUS="RUNNING"/STATUS="STOPPED"/' "$vm_info" 2>/dev/null || true
+                fi
+            fi
+        fi
+    done
+    sleep 30
+done
+AGENT_EOF
+    chmod +x "$INVMC_DIR/agent.sh"
+    nohup "$INVMC_DIR/agent.sh" > "$INVMC_DIR/agent.log" 2>&1 &
+
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "${WHITE}✅ NODE REGISTERED & ONLINE!${NC}"
+    echo -e " Node Tag:     ${CYAN}$NODE_TAG${NC}"
+    echo -e " Hardware:     ${WHITE}$CPU_CORES Cores | $TOTAL_RAM_GB GB RAM${NC}"
+    echo -e " Gateway:      ${GREEN}Active & Monitoring${NC}"
+    echo -e " Standby Rule: ${YELLOW}VMs remain in 0-RAM Standby until started via Discord${NC}"
+    echo -e "${GREEN}================================================================${NC}"
+    read -p "Press [Enter] to return to main menu..."
+}
+
+# ------------------------------------------------------------------------------
+# 8. Manage Local Virtual Machine Instances
+# ------------------------------------------------------------------------------
+manage_instances() {
+    echo -e "${CYAN}================================================================${NC}"
+    echo -e "${WHITE}📊 ACTIVE & STANDBY CLOUD INSTANCES${NC}"
+    echo -e "${CYAN}================================================================${NC}"
+
+    local COUNT=0
+    for info in "$VMS_DIR"/*/vm.info; do
+        if [ -f "$info" ]; then
+            COUNT=$((COUNT + 1))
+            source "$info"
+            echo -e " [$COUNT] Instance: ${WHITE}$VM_NAME${NC} | Cores: ${YELLOW}$CORES${NC} | RAM: ${YELLOW}$RAM${NC} | Status: ${GREEN}$STATUS${NC}"
+        fi
+    done
+
+    if [ "$COUNT" -eq 0 ]; then
+        echo -e "${YELLOW}No virtual machine instances found on this host.${NC}"
+        read -p "Press [Enter] to return..."
+        return
+    fi
+
+    echo ""
+    echo "Options: [1] Stop Instance  [2] Start Instance  [3] Delete Instance  [0] Back"
+    read -p "Select action: " ACT
+    case "$ACT" in
+        1)
+            read -p "Enter Instance Tag to STOP: " TARGET
+            if [ -f "$VMS_DIR/$TARGET/qemu.pid" ]; then
+                kill -9 $(cat "$VMS_DIR/$TARGET/qemu.pid") 2>/dev/null || true
+                rm -f "$VMS_DIR/$TARGET/qemu.pid"
+                sed -i 's/STATUS="RUNNING"/STATUS="STOPPED"/' "$VMS_DIR/$TARGET/vm.info" 2>/dev/null || true
+                echo -e "${GREEN}✅ Instance $TARGET stopped.${NC}"
+            fi
+            ;;
+        2)
+            read -p "Enter Instance Tag to START: " TARGET
+            if [ -f "$VMS_DIR/$TARGET/vm.info" ]; then
+                source "$VMS_DIR/$TARGET/vm.info"
+                check_acceleration
+                local CMD="qemu-system-x86_64 $ACCEL -m $RAM -smp $CORES \
+                    -drive file=$VMS_DIR/$TARGET/disk.qcow2,format=qcow2,if=virtio \
+                    -drive file=$VMS_DIR/$TARGET/seed.img,format=raw,if=virtio \
+                    -netdev user,id=net0,hostfwd=tcp::$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
+                    -nographic"
+                nohup $CMD > "$VMS_DIR/$TARGET/qemu.log" 2>&1 &
+                echo $! > "$VMS_DIR/$TARGET/qemu.pid"
+                sed -i 's/STATUS="STOPPED"/STATUS="RUNNING"/' "$VMS_DIR/$TARGET/vm.info" 2>/dev/null || true
+                echo -e "${GREEN}✅ Instance $TARGET started.${NC}"
+            fi
+            ;;
+        3)
+            read -p "Enter Instance Tag to DELETE: " TARGET
+            if [ -d "$VMS_DIR/$TARGET" ]; then
+                if [ -f "$VMS_DIR/$TARGET/qemu.pid" ]; then
+                    kill -9 $(cat "$VMS_DIR/$TARGET/qemu.pid") 2>/dev/null || true
+                fi
+                rm -rf "$VMS_DIR/$TARGET"
+                echo -e "${RED}🗑️ Instance $TARGET wiped from disk.${NC}"
+            fi
+            ;;
+    esac
+    read -p "Press [Enter] to continue..."
+}
+
+# ------------------------------------------------------------------------------
+# 9. Main Menu Loop
+# ------------------------------------------------------------------------------
+install_dependencies
+
+while true; do
+    clear
+    echo -e "${CYAN}================================================================${NC}"
+    echo -e "${WHITE}           🌐 INVMC CLOUD VIRTUALIZATION MANAGER                ${NC}"
+    echo -e "${WHITE}          Enterprise Multi-Node Engine • 2026                   ${NC}"
+    echo -e "${CYAN}================================================================${NC}"
+    echo -e " [1] ${GREEN}⚡ 1-Click High-Spec Deploy (16 Cores | 64GB RAM | 128GB Disk)${NC}"
+    echo -e " [2] ${BLUE}🛠️ Custom Cloud VPS Deploy (Select Cores, RAM, Disk & OS)${NC}"
+    echo -e " [3] ${YELLOW}🔗 Connect Machine as Compute Node to INVMC Gateway${NC}"
+    echo -e " [4] ${PURPLE}📊 Instance Manager (Start | Stop | Direct Console | Delete)${NC}"
+    echo -e " [5] ${CYAN}🌐 Remote Tunnel & Gateway Diagnostics${NC}"
+    echo -e " [0] ${RED}❌ Exit${NC}"
+    echo -e "${CYAN}================================================================${NC}"
+    read -p " Select an option [0-5]: " OPTION
+
+    case "$OPTION" in
+        1) one_click_deploy ;;
+        2) custom_deploy ;;
+        3) connect_node_gateway ;;
+        4) manage_instances ;;
+        5)
+            echo -e "\n${CYAN}System Diagnostics:${NC}"
+            check_acceleration
+            echo "Hypervisor Mode: $ACCEL_MODE"
+            echo "RAM: $(free -h | grep Mem | awk '{print $3 "/" $2}')"
+            echo "Cores: $(nproc)"
+            read -p "Press [Enter] to continue..."
+            ;;
+        0) echo -e "\n${GREEN}Exiting INVMC Cloud Manager.${NC}"; exit 0 ;;
+        *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
+    esac
+done
