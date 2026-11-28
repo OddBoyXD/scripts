@@ -259,8 +259,16 @@ runcmd:
     ExecStart=
     ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear --autologin root -s %I 115200,38400,9600 vt220
     SVC
+  - mkdir -p /etc/systemd/system/getty@tty1.service.d/
+  - |
+    cat << 'SVC' > /etc/systemd/system/getty@tty1.service.d/autologin.conf
+    [Service]
+    ExecStart=
+    ExecStart=-/sbin/agetty -o '-p -- \\u' --noclear --autologin root %I 38400 linux
+    SVC
   - systemctl daemon-reload || true
   - systemctl restart serial-getty@ttyS0.service || true
+  - systemctl restart getty@tty1.service || true
   - which neofetch >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq neofetch 2>/dev/null || true)
 EOF
 
@@ -371,6 +379,60 @@ EOF
 # ------------------------------------------------------------------------------
 one_click_deploy() {
     ensure_dependencies || return 1
+
+    # Check for existing virtual machines first
+    local EXISTING_VMS=()
+    for vm_info in "$VMS_DIR"/*/vm.info; do
+        if [ -f "$vm_info" ]; then
+            EXISTING_VMS+=("$vm_info")
+        fi
+    done
+
+    if [ ${#EXISTING_VMS[@]} -gt 0 ]; then
+        echo -e "${YELLOW}================================================================${NC}"
+        echo -e "${WHITE}🔍 EXISTING INSTANCE(S) DETECTED${NC}"
+        echo -e "${YELLOW}================================================================${NC}"
+        local idx=1
+        for v in "${EXISTING_VMS[@]}"; do
+            source "$v"
+            echo -e " [$idx] ${CYAN}$VM_NAME${NC} | OS: ${WHITE}$OS_TYPE${NC} | ${YELLOW}$CORES Cores / $RAM RAM / $DISK${NC} | Status: ${GREEN}$STATUS${NC}"
+            idx=$((idx + 1))
+        done
+        echo -e " [N] ${PURPLE}Create A New Additional Instance${NC}"
+        echo -e " [0] ${RED}Back to Menu${NC}"
+        echo -e "${YELLOW}================================================================${NC}"
+        read -p "Select existing instance to boot/resume [1-${#EXISTING_VMS[@]}, N, 0]: " EXISTING_CHOICE
+
+        if [ "$EXISTING_CHOICE" = "0" ]; then
+            return 0
+        elif [ "$EXISTING_CHOICE" != "n" ] && [ "$EXISTING_CHOICE" != "N" ] && [ -n "$EXISTING_CHOICE" ]; then
+            local sel_idx=$((EXISTING_CHOICE - 1))
+            if [ $sel_idx -ge 0 ] && [ $sel_idx -lt ${#EXISTING_VMS[@]} ]; then
+                local chosen_info="${EXISTING_VMS[$sel_idx]}"
+                source "$chosen_info"
+                check_acceleration
+                local VM_DIR="$VMS_DIR/$VM_NAME"
+                SSH_PORT=$(find_free_port "${SSH_PORT:-2224}")
+                local CMD="qemu-system-x86_64 $ACCEL -m $RAM -smp $CORES \
+                    -drive file=$VM_DIR/disk.qcow2,format=qcow2,if=virtio \
+                    -drive file=$VM_DIR/seed.img,format=raw,if=virtio \
+                    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22 -device virtio-net-pci,netdev=net0 \
+                    -nographic"
+
+                echo -e "${GREEN}================================================================${NC}"
+                echo -e "${WHITE}🚀 RESUMING INSTANCE: ${CYAN}$VM_NAME${NC}"
+                echo -e " Hypervisor:   ${GREEN}$ACCEL_MODE${NC}"
+                echo -e " Resources:    ${YELLOW}$CORES Cores | $RAM RAM | $DISK Disk${NC}"
+                echo -e " SSH Port:     ${WHITE}localhost:$SSH_PORT${NC}"
+                echo -e " Root Login:   ${GREEN}Direct Auto-Login Enabled (Just press Enter)${NC}"
+                echo -e "${GREEN}================================================================${NC}"
+                echo -e "${YELLOW}⚡ Booting direct interactive console... (Press Ctrl+A then X to exit)${NC}"
+                sleep 1.5
+                exec $CMD
+            fi
+        fi
+    fi
+
     echo -e "${PURPLE}================================================================${NC}"
     echo -e "${WHITE}⚡ 1-CLICK ENTERPRISE HIGH-SPEC DEPLOYMENT${NC}"
     echo -e " Pre-configured Specs: ${GREEN}16 CPU Cores | 64GB RAM | 128GB Storage${NC}"
@@ -772,7 +834,50 @@ daemon_status_menu() {
 }
 
 # ------------------------------------------------------------------------------
-# 10. Main Menu Loop & Direct Execution
+# 10. Sub-Menus & Modern Navigation
+# ------------------------------------------------------------------------------
+vps_deploy_submenu() {
+    while true; do
+        clear
+        echo -e "${PURPLE}================================================================${NC}"
+        echo -e "${WHITE}           🚀 CLOUD VPS PROVISIONING & DEPLOYMENT               ${NC}"
+        echo -e "${PURPLE}================================================================${NC}"
+        echo -e " [1] ${GREEN}⚡ 1-Click High-Spec Deploy (Auto-optimizes to Host specs)${NC}"
+        echo -e " [2] ${BLUE}🛠️ Custom Cloud VPS (Select Cores, RAM, Disk & OS)${NC}"
+        echo -e " [0] ${RED}↩️ Back to Main Menu${NC}"
+        echo -e "${PURPLE}================================================================${NC}"
+        read -p " Select deployment mode [0-2]: " V_OPT
+        case "$V_OPT" in
+            1) one_click_deploy; return ;;
+            2) custom_deploy; return ;;
+            0) return ;;
+            *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
+        esac
+    done
+}
+
+node_clustering_submenu() {
+    while true; do
+        clear
+        echo -e "${GREEN}================================================================${NC}"
+        echo -e "${WHITE}           🔗 CLOUD NODE CLUSTERING & GATEWAY                   ${NC}"
+        echo -e "${GREEN}================================================================${NC}"
+        echo -e " [1] ${YELLOW}🔗 Connect Machine as Compute Node to INVMC Cluster${NC}"
+        echo -e " [2] ${CYAN}🩺 Node Health Daemon & Reconnection Status${NC}"
+        echo -e " [0] ${RED}↩️ Back to Main Menu${NC}"
+        echo -e "${GREEN}================================================================${NC}"
+        read -p " Select node action [0-2]: " N_OPT
+        case "$N_OPT" in
+            1) connect_node_gateway; return ;;
+            2) daemon_status_menu; return ;;
+            0) return ;;
+            *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# 11. Main Menu Loop & Direct Execution
 # ------------------------------------------------------------------------------
 # Direct CLI execution (e.g. bash qemu_master.sh 1 or bash <(curl ...) 3)
 if [ -n "$1" ]; then
@@ -797,22 +902,19 @@ while true; do
     echo -e "${WHITE}           🌐 INVMC CLOUD VIRTUALIZATION MANAGER                ${NC}"
     echo -e "${WHITE}          Enterprise Multi-Node Engine • 2026                   ${NC}"
     echo -e "${CYAN}================================================================${NC}"
-    echo -e " [1] ${GREEN}⚡ 1-Click High-Spec Deploy (16 Cores | 64GB RAM | 128GB Disk)${NC}"
-    echo -e " [2] ${BLUE}🛠️ Custom Cloud VPS Deploy (Select Cores, RAM, Disk & OS)${NC}"
-    echo -e " [3] ${YELLOW}🔗 Connect Machine as Compute Node to INVMC Gateway${NC}"
-    echo -e " [4] ${PURPLE}📊 Instance Manager (Start | Stop | Direct Console | Delete)${NC}"
-    echo -e " [5] ${CYAN}🌐 Remote Tunnel & Gateway Diagnostics${NC}"
-    echo -e " [6] ${GREEN}🩺 Node Health Daemon & Reconnection Status${NC}"
+    echo -e " [1] ${GREEN}🚀 Cloud Instance Deployer (1-Click & Custom Specs)${NC}"
+    echo -e " [2] ${YELLOW}🔗 Node Gateway & Clustering (Connect Host / Telemetry)${NC}"
+    echo -e " [3] ${PURPLE}📊 Instance Manager (Start | Stop | Direct Console | Delete)${NC}"
+    echo -e " [4] ${CYAN}🌐 Remote Gateway & System Diagnostics${NC}"
     echo -e " [0] ${RED}❌ Exit${NC}"
     echo -e "${CYAN}================================================================${NC}"
-    read -p " Select an option [0-6]: " OPTION
+    read -p " Select an option [0-4]: " OPTION
 
     case "$OPTION" in
-        1) ensure_dependencies && one_click_deploy ;;
-        2) ensure_dependencies && custom_deploy ;;
-        3) ensure_dependencies && connect_node_gateway ;;
-        4) ensure_dependencies && manage_instances ;;
-        5)
+        1) ensure_dependencies && vps_deploy_submenu ;;
+        2) ensure_dependencies && node_clustering_submenu ;;
+        3) ensure_dependencies && manage_instances ;;
+        4)
             echo -e "\n${CYAN}System Diagnostics:${NC}"
             check_acceleration
             echo "Hypervisor Mode: $ACCEL_MODE"
@@ -820,7 +922,6 @@ while true; do
             echo "Cores: $(nproc)"
             read -p "Press [Enter] to continue..."
             ;;
-        6) ensure_dependencies && daemon_status_menu ;;
         0) echo -e "\n${GREEN}Exiting INVMC Cloud Manager.${NC}"; exit 0 ;;
         *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
