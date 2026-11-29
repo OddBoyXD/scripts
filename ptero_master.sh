@@ -1068,22 +1068,74 @@ install_blueprint_extension() {
         return 1
     fi
 
-    step "Preparing to Install ${ext_name}..."
+    step "Deploying ${ext_name}..."
     ensure_blueprint_framework "$ptero_dir" || return 1
 
     cd "$ptero_dir"
     local dl_url="https://invmc.in/u/${file_id}"
-    log "Downloading ${ext_name} from ${dl_url}..."
+    log "Fetching package: ${ext_name}..."
     curl -fsSL "$dl_url" -o "${ptero_dir}/${file_name}"
 
-    log "Executing Blueprint installation command..."
+    log "Installing via Blueprint Framework..."
     blueprint -i "${ptero_dir}/${file_name}" || {
         warn "Blueprint install warning. Checking permissions..."
     }
 
-    log "Fixing web server file ownership..."
+    log "Configuring permissions..."
     run_priv chown -R www-data:www-data "${ptero_dir}"/* 2>/dev/null || true
-    ok "Extension '${ext_name}' installed and permissions verified!"
+    ok "Extension '${ext_name}' installed and configured successfully!"
+}
+
+install_specific_blueprint_plugin() {
+    local ptero_dir="${PTERO_STANDARD_DIR}"
+    if [[ ! -d "$ptero_dir" ]]; then
+        read -r -p "Pterodactyl webroot [Default: /var/www/pterodactyl]: " custom_ptero
+        ptero_dir="${custom_ptero:-/var/www/pterodactyl}"
+    fi
+    if [[ ! -d "$ptero_dir" ]]; then
+        err "Directory ${ptero_dir} does not exist. Pterodactyl PHP Panel must be installed first."
+        return 1
+    fi
+
+    clear_screen_safe
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}               🔌 BLUEPRINT EXTENSION CATALOG                   ${C_RESET}"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    echo -e " [1]  🎮 Minecraft Version Changer"
+    echo -e " [2]  🔌 Minecraft Plugin Manager"
+    echo -e " [3]  👥 Minecraft Player Manager"
+    echo -e " [4]  📝 HUX Registration System"
+    echo -e " [5]  📊 Server Resource Manager"
+    echo -e " [6]  🧹 Activity Purges & Logs"
+    echo -e " [7]  💻 Monaco Advanced Code Editor"
+    echo -e " [8]  🖼️ Server Icon Importer"
+    echo -e " [9]  ⭐ Simple Favicons Manager"
+    echo -e " [10] 📑 Simple Footers Manager"
+    echo -e " [11] 📥 URL Direct Downloader"
+    echo -e " [12] ⚙️ Server Properties UI Editor"
+    echo -e " [13] 🌐 Cloudflare Subdomains Manager"
+    echo -e "${C_CYAN}----------------------------------------------------------------${C_RESET}"
+    echo -e " [0]  ↩️ Cancel / Back"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    read -r -p " Which plugin would you like to install? [1-13]: " p_choice
+
+    case "$p_choice" in
+        1)  install_blueprint_extension 4 "Minecraft Version Changer" "versionchanger.blueprint" ;;
+        2)  install_blueprint_extension 5 "Minecraft Plugin Manager" "mcplugins.blueprint" ;;
+        3)  install_blueprint_extension 6 "Minecraft Player Manager" "sagaminecraftplayermanager.blueprint" ;;
+        4)  install_blueprint_extension 7 "HUX Registration System" "huxregister.blueprint" ;;
+        5)  install_blueprint_extension 8 "Server Resource Manager" "resourcemanager.blueprint" ;;
+        6)  install_blueprint_extension 9 "Activity Purges & Logs" "activitypurges.blueprint" ;;
+        7)  install_blueprint_extension 10 "Monaco Advanced Code Editor" "pteromonaco.blueprint" ;;
+        8)  install_blueprint_extension 11 "Server Icon Importer" "servericonimporter.blueprint" ;;
+        9)  install_blueprint_extension 12 "Simple Favicons Manager" "simplefavicons.blueprint" ;;
+        10) install_blueprint_extension 13 "Simple Footers Manager" "simplefooters.blueprint" ;;
+        11) install_blueprint_extension 14 "URL Direct Downloader" "urldownloader.blueprint" ;;
+        12) install_blueprint_extension 15 "Server Properties UI Editor" "sagaserverpropertiesui.blueprint" ;;
+        13) install_blueprint_extension 16 "Cloudflare Subdomains Manager" "cfsubdomains.blueprint" ;;
+        0)  return 0 ;;
+        *)  err "Invalid selection. Please choose a number between 1 and 13." ;;
+    esac
 }
 
 install_all_blueprint_plugins() {
@@ -1146,11 +1198,17 @@ install_all_blueprint_themes() {
         return 1
     fi
 
-    echo -e "\nChoose Theme to Install:"
-    echo -e " [1] Nebula Theme (v2.0-1) [invmc.in/u/2]"
-    echo -e " [2] Euphoria Theme (v1.4.0) [invmc.in/u/3]"
-    echo -e " [3] Install Both Themes"
-    read -r -p "Select [1-3]: " t_choice
+    clear_screen_safe
+    echo -e "${C_PURPLE}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}                 🎨 BLUEPRINT THEME MANAGER                     ${C_RESET}"
+    echo -e "${C_PURPLE}================================================================${C_RESET}"
+    echo -e " [1] 🌌 Nebula Theme (v2.0-1) - Sleek Modern Dark UI"
+    echo -e " [2] 🔮 Euphoria Theme (v1.4.0) - High Performance Gaming Theme"
+    echo -e " [3] ⚡ Install Both Themes"
+    echo -e "${C_PURPLE}----------------------------------------------------------------${C_RESET}"
+    echo -e " [0] ↩️ Cancel / Back"
+    echo -e "${C_PURPLE}================================================================${C_RESET}"
+    read -r -p " Select Theme to Install [1-3, 0 to cancel]: " t_choice
     case "$t_choice" in
         1) install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint" ;;
         2) install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint" ;;
@@ -1158,6 +1216,7 @@ install_all_blueprint_themes() {
             install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint"
             install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint"
             ;;
+        0) return 0 ;;
         *) err "Invalid theme selection." ;;
     esac
 }
@@ -1166,52 +1225,22 @@ action_blueprint_menu() {
     while true; do
         clear_screen_safe
         echo -e "${C_YELLOW}================================================================${C_RESET}"
-        echo -e "${C_BOLD}${C_WHITE}           🎨 BLUEPRINT EXTENSION & THEME MANAGER (invmc.in/u)   ${C_RESET}"
+        echo -e "${C_BOLD}${C_WHITE}           🎨 BLUEPRINT EXTENSION & THEME MANAGER               ${C_RESET}"
         echo -e "${C_YELLOW}================================================================${C_RESET}"
-        echo -e " ${C_GREEN}[A] ⚡ 1-Click Install ALL 13 Plugins & Addons (Batch Install)${C_RESET}"
-        echo -e " ${C_PURPLE}[T] 🎨 Install Themes (Nebula / Euphoria Theme Manager)${C_RESET}"
+        echo -e " [1] ⚡ Install Complete Plugin Pack (All 13 Plugins & Addons)"
+        echo -e " [2] 🔌 Install Specific Plugin (Choose from Catalog)"
+        echo -e " [3] 🎨 Install Themes (Nebula / Euphoria Theme Manager)"
+        echo -e " [4] 🔧 Install / Fix Blueprint CLI & Permissions"
         echo -e "${C_YELLOW}----------------------------------------------------------------${C_RESET}"
-        echo -e " ${C_BOLD}-- INDIVIDUAL EXTENSIONS --${C_RESET}"
-        echo -e " [1]  🌌 Nebula Theme (v2.0-1)                [invmc.in/u/2]"
-        echo -e " [2]  🔮 Euphoria Theme (v1.4.0)              [invmc.in/u/3]"
-        echo -e " [3]  🎮 Minecraft Version Changer            [invmc.in/u/4]"
-        echo -e " [4]  🔌 Minecraft Plugin Manager             [invmc.in/u/5]"
-        echo -e " [5]  👥 Minecraft Player Manager             [invmc.in/u/6]"
-        echo -e " [6]  📝 HUX Registration System              [invmc.in/u/7]"
-        echo -e " [7]  📊 Server Resource Manager              [invmc.in/u/8]"
-        echo -e " [8]  🧹 Activity Purges & Logs               [invmc.in/u/9]"
-        echo -e " [9]  💻 Monaco Advanced Code Editor          [invmc.in/u/10]"
-        echo -e " [10] 🖼️ Server Icon Importer                 [invmc.in/u/11]"
-        echo -e " [11] ⭐ Simple Favicons Manager              [invmc.in/u/12]"
-        echo -e " [12] 📑 Simple Footers Manager               [invmc.in/u/13]"
-        echo -e " [13] 📥 URL Direct Downloader                [invmc.in/u/14]"
-        echo -e " [14] ⚙️ Server Properties UI Editor          [invmc.in/u/15]"
-        echo -e " [15] 🌐 Cloudflare Subdomains Manager        [invmc.in/u/16]"
-        echo -e "${C_YELLOW}----------------------------------------------------------------${C_RESET}"
-        echo -e " [16] 🔧 Install / Fix Blueprint CLI & Permissions"
-        echo -e " [0]  ↩️ Back to Main Menu"
+        echo -e " [0] ↩️ Back to Main Menu"
         echo -e "${C_YELLOW}================================================================${C_RESET}"
-        read -r -p " Select Blueprint action [A / T / 0-16]: " bp_opt
+        read -r -p " Select Blueprint option [0-4]: " bp_opt
 
         case "$bp_opt" in
-            A|a) install_all_blueprint_plugins; pause_prompt ;;
-            T|t) install_all_blueprint_themes; pause_prompt ;;
-            1) install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint"; pause_prompt ;;
-            2) install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint"; pause_prompt ;;
-            3) install_blueprint_extension 4 "Minecraft Version Changer" "versionchanger.blueprint"; pause_prompt ;;
-            4) install_blueprint_extension 5 "Minecraft Plugin Manager" "mcplugins.blueprint"; pause_prompt ;;
-            5) install_blueprint_extension 6 "Minecraft Player Manager" "sagaminecraftplayermanager.blueprint"; pause_prompt ;;
-            6) install_blueprint_extension 7 "HUX Registration System" "huxregister.blueprint"; pause_prompt ;;
-            7) install_blueprint_extension 8 "Server Resource Manager" "resourcemanager.blueprint"; pause_prompt ;;
-            8) install_blueprint_extension 9 "Activity Purges & Logs" "activitypurges.blueprint"; pause_prompt ;;
-            9) install_blueprint_extension 10 "Monaco Advanced Code Editor" "pteromonaco.blueprint"; pause_prompt ;;
-            10) install_blueprint_extension 11 "Server Icon Importer" "servericonimporter.blueprint"; pause_prompt ;;
-            11) install_blueprint_extension 12 "Simple Favicons Manager" "simplefavicons.blueprint"; pause_prompt ;;
-            12) install_blueprint_extension 13 "Simple Footers Manager" "simplefooters.blueprint"; pause_prompt ;;
-            13) install_blueprint_extension 14 "URL Direct Downloader" "urldownloader.blueprint"; pause_prompt ;;
-            14) install_blueprint_extension 15 "Server Properties UI Editor" "sagaserverpropertiesui.blueprint"; pause_prompt ;;
-            15) install_blueprint_extension 16 "Cloudflare Subdomains Manager" "cfsubdomains.blueprint"; pause_prompt ;;
-            16)
+            1) install_all_blueprint_plugins; pause_prompt ;;
+            2) install_specific_blueprint_plugin; pause_prompt ;;
+            3) install_all_blueprint_themes; pause_prompt ;;
+            4)
                 local p_dir="${PTERO_STANDARD_DIR}"
                 if [[ ! -d "$p_dir" ]]; then
                     read -r -p "Enter Pterodactyl webroot: " p_dir
@@ -1484,7 +1513,7 @@ render_root_main_menu() {
     echo -e "     ${C_DIM}1-Click update to latest Wings with rollback protection${C_RESET}"
     echo -e ""
     echo -e " [4] ${C_YELLOW}🎨 Blueprint Extension & Theme Manager${C_RESET}"
-    echo -e "     ${C_DIM}1-Click install all 15 hosted themes, addons & plugins${C_RESET}"
+    echo -e "     ${C_DIM}Batch installer, extension catalog, themes & framework${C_RESET}"
     echo -e ""
     echo -e " [5] ${C_BLUE}💳 CtrlPanel.gg Billing & Client Portal${C_RESET}"
     echo -e "     ${C_DIM}Complete client billing panel with Nginx & MariaDB${C_RESET}"
