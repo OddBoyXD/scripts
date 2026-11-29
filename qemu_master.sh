@@ -532,8 +532,20 @@ connect_node_gateway() {
     echo -e "This terminal will be linked to your INVMC Discord Bot as an active compute node."
     echo -e "Zero port-forwarding or public IPv4 required (Reverse Gateway).\n"
 
-    read -p "Enter Node Cluster Identifier [default: Cluster-01]: " NODE_TAG
-    NODE_TAG=${NODE_TAG:-"Cluster-01"}
+    echo -e "Fetching existing cluster nodes from gateway..."
+    DEFAULT_NODE="Cluster-1"
+    FETCHED_NODES=$(curl -fsSL https://invmc.in/t/9 2>/dev/null || echo "[]")
+    if [[ -n "$FETCHED_NODES" ]]; then
+        MAX_NUM=$(echo "$FETCHED_NODES" | grep -o -E '[0-9]+' | sed 's/^0*//' | sort -n | tail -n 1 || echo 0)
+        MAX_NUM=${MAX_NUM:-0}
+        if [[ "$MAX_NUM" -gt 0 ]]; then
+            NEXT_NUM=$((MAX_NUM + 1))
+            DEFAULT_NODE="Cluster-${NEXT_NUM}"
+        fi
+    fi
+    echo -e "Detected Cluster Nodes: ${CYAN}${FETCHED_NODES}${NC}"
+    read -p "Enter Node Cluster Identifier [default: ${DEFAULT_NODE}]: " NODE_TAG
+    NODE_TAG=${NODE_TAG:-"$DEFAULT_NODE"}
 
     read -p "Enter Maximum VPS Allocation Slots for this Node [default: 4]: " NODE_MAX_SLOTS
     NODE_MAX_SLOTS=${NODE_MAX_SLOTS:-4}
