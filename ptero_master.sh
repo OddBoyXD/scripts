@@ -18,7 +18,7 @@ PM2_APP_NAME="ptero-js"
 CF_PM2_APP_NAME="ptero-js-cloudflared"
 BACKUP_ROOT="${BACKUP_ROOT:-/var/backups/ptero-js}"
 PTERO_STANDARD_DIR="${PTERO_STANDARD_DIR:-/var/www/pterodactyl}"
-SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
 
 GITHUB_REPO_URL="https://github.com/JishnuTheGamer/ptero-js"
 GITHUB_GIT_URL="https://github.com/JishnuTheGamer/ptero-js.git"
