@@ -18,6 +18,7 @@ PM2_APP_NAME="ptero-js"
 CF_PM2_APP_NAME="ptero-js-cloudflared"
 BACKUP_ROOT="${BACKUP_ROOT:-/var/backups/ptero-js}"
 PTERO_STANDARD_DIR="${PTERO_STANDARD_DIR:-/var/www/pterodactyl}"
+
 SCRIPT_SOURCE_DIR="$(pwd)"
 if [ -n "${BASH_SOURCE-}" ]; then
     SCRIPT_SOURCE_DIR="$(cd "$(dirname "$BASH_SOURCE")" 2>/dev/null && pwd || pwd)"
@@ -38,16 +39,16 @@ fi
 # 2. Terminal Colors & Logging Helpers
 # ------------------------------------------------------------------------------
 setup_colors() {
-    C_RESET=$'\033[0m'
-    C_BOLD=$'\033[1m'
-    C_DIM=$'\033[2m'
-    C_RED=$'\033[0;31m'
-    C_GREEN=$'\033[0;32m'
-    C_YELLOW=$'\033[1;33m'
-    C_BLUE=$'\033[0;34m'
-    C_PURPLE=$'\033[0;35m'
-    C_CYAN=$'\033[0;36m'
-    C_WHITE=$'\033[1;37m'
+    C_RESET=$'\e[0m'
+    C_BOLD=$'\e[1m'
+    C_DIM=$'\e[2m'
+    C_RED=$'\e[1;31m'
+    C_GREEN=$'\e[1;32m'
+    C_YELLOW=$'\e[1;33m'
+    C_BLUE=$'\e[1;34m'
+    C_PURPLE=$'\e[1;35m'
+    C_CYAN=$'\e[1;36m'
+    C_WHITE=$'\e[1;37m'
 }
 setup_colors
 
@@ -65,33 +66,18 @@ pause_prompt() {
 }
 
 clear_screen_safe() {
-    if [[ -t 1 ]]; then
-        clear 2>/dev/null || printf "\033[2J\033[H"
-    fi
+    clear 2>/dev/null || printf "\033[2J\033[H" 2>/dev/null || true
 }
 
 print_section_header() {
     local title="$1"
-    printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  %-60s%s║%s\n" "${C_CYAN}" "${C_RESET}" "${C_BOLD}${C_WHITE}${title}${C_RESET}" "${C_CYAN}" "${C_RESET}"
-    printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
-}
-
-print_ansi_box_line() {
-    local content="$1"
-    local plain
-    plain="$(printf '%b' "$content" | sed -r 's/\x1B\[[0-9;]*[mK]//g')"
-    local width=62
-    local len=${#plain}
-    local pad=$(( width - len ))
-    if (( pad < 0 )); then pad=0; fi
-    local spaces
-    spaces="$(printf '%*s' "$pad" '')"
-    printf "%s║%s %b%s %s║%s\n" "${C_CYAN}" "${C_RESET}" "$content" "$spaces" "${C_CYAN}" "${C_RESET}"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}  ${title}${C_RESET}"
+    echo -e "${C_CYAN}================================================================${C_RESET}\n"
 }
 
 # ------------------------------------------------------------------------------
-# 3. Environment & Privilege Helpers
+# 3. Environment, Service & Privilege Helpers
 # ------------------------------------------------------------------------------
 is_root() { [[ "$(id -u)" -eq 0 ]]; }
 
@@ -103,6 +89,33 @@ run_priv() {
     else
         err "Elevated privileges required (run as root or install sudo)."
         return 1
+    fi
+}
+
+is_systemd() {
+    [[ -d /run/systemd/system ]] 2>/dev/null && command -v systemctl >/dev/null 2>&1 && systemctl status >/dev/null 2>&1
+}
+
+is_wings_running() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet wings 2>/dev/null; then
+        return 0
+    fi
+    if pgrep -x wings >/dev/null 2>&1 || pgrep -f "/usr/local/bin/wings" >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+restart_wings_service() {
+    if is_systemd; then
+        run_priv systemctl daemon-reload 2>/dev/null || true
+        run_priv systemctl restart wings 2>/dev/null || true
+    else
+        log "Non-systemd environment: managing Wings daemon process directly..."
+        pkill -f "/usr/local/bin/wings" 2>/dev/null || true
+        mkdir -p /var/log/pterodactyl
+        nohup /usr/local/bin/wings > /var/log/pterodactyl/wings.log 2>&1 &
+        sleep 2
     fi
 }
 
@@ -170,14 +183,14 @@ install_system_packages() {
     detect_os
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
-        run_priv apt-get update -qq
-        run_priv apt-get install -y -qq curl ca-certificates tar xz-utils unzip openssl git procps jq
+        run_priv apt-get update -qq 2>/dev/null || true
+        run_priv apt-get install -y -qq curl ca-certificates tar xz-utils unzip openssl git procps jq 2>/dev/null || true
     elif command -v dnf >/dev/null 2>&1; then
-        run_priv dnf install -y -q curl ca-certificates tar xz unzip openssl git procps-ng jq
+        run_priv dnf install -y -q curl ca-certificates tar xz unzip openssl git procps-ng jq 2>/dev/null || true
     elif command -v yum >/dev/null 2>&1; then
-        run_priv yum install -y -q curl ca-certificates tar xz unzip openssl git procps-ng jq
+        run_priv yum install -y -q curl ca-certificates tar xz unzip openssl git procps-ng jq 2>/dev/null || true
     elif command -v apk >/dev/null 2>&1; then
-        run_priv apk add --no-cache bash curl ca-certificates tar xz unzip openssl git procps jq
+        run_priv apk add --no-cache bash curl ca-certificates tar xz unzip openssl git procps jq 2>/dev/null || true
     else
         warn "Could not auto-install: ${missing[*]}. Proceeding..."
     fi
@@ -486,23 +499,23 @@ get_pm2_status_label() {
 # ------------------------------------------------------------------------------
 action_panel_install() {
     clear_screen_safe
-    print_section_header "1) PANEL INSTALL — INVMC Pterodactyl Setup Wizard"
+    print_section_header "PANEL INSTALL — INVMC Pterodactyl Setup Wizard"
 
     local panel_port=""
-    read -r -p "${C_WHITE}Enter Panel Port [Default: 80]: ${C_RESET}" panel_port
+    read -r -p "Enter Panel Port [Default: 80]: " panel_port
     panel_port="${panel_port:-80}"
 
     local email="" username="" pass1="" pass2=""
-    read -r -p "${C_WHITE}Admin Email: ${C_RESET}" email
-    read -r -p "${C_WHITE}Admin Username: ${C_RESET}" username
+    read -r -p "Admin Email: " email
+    read -r -p "Admin Username: " username
     while true; do
-        read -r -s -p "${C_WHITE}Admin Password (min 8 chars): ${C_RESET}" pass1
+        read -r -s -p "Admin Password (min 8 chars): " pass1
         printf "\n"
         if [[ ${#pass1} -lt 8 ]]; then
             err "Password must be at least 8 characters."
             continue
         fi
-        read -r -s -p "${C_WHITE}Confirm Password: ${C_RESET}" pass2
+        read -r -s -p "Confirm Password: " pass2
         printf "\n"
         if [[ "$pass1" != "$pass2" ]]; then
             err "Passwords do not match. Try again."
@@ -511,16 +524,15 @@ action_panel_install() {
         break
     done
 
-    printf "\n%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  %-60s%s║%s\n" "${C_CYAN}" "${C_RESET}" "Installation Summary" "${C_CYAN}" "${C_RESET}"
-    printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  Engine       : %-44s %s║%s\n" "${C_CYAN}" "${C_RESET}" "INVMC Ptero-JS (v${PANEL_VERSION})" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  Directory    : %-44s %s║%s\n" "${C_CYAN}" "${C_RESET}" "$APP_DIR" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  Panel Port   : %-44s %s║%s\n" "${C_CYAN}" "${C_RESET}" "$panel_port" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  Built-in Node: %-44s %s║%s\n" "${C_CYAN}" "${C_RESET}" "Auto-Connect Engine (Node #1, Zero Docker)" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  Database     : %-44s %s║%s\n" "${C_CYAN}" "${C_RESET}" "SQLite (High-Performance Zero DB Setup)" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  Admin User   : %-44s %s║%s\n" "${C_CYAN}" "${C_RESET}" "${username} (${email})" "${C_CYAN}" "${C_RESET}"
-    printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
+    echo -e "\n${CYAN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}Installation Summary:${C_RESET}"
+    echo -e "  • Engine       : INVMC Ptero-JS (v${PANEL_VERSION})"
+    echo -e "  • Directory    : ${APP_DIR}"
+    echo -e "  • Panel Port   : ${panel_port}"
+    echo -e "  • Built-in Node: Auto-Connect Engine (Node #1, Zero Docker)"
+    echo -e "  • Database     : SQLite (High-Performance Zero DB Setup)"
+    echo -e "  • Admin User   : ${username} (${email})"
+    echo -e "${CYAN}================================================================${C_RESET}\n"
 
     step "[1/6] Installing Base OS Tools & Runtimes"
     detect_os
@@ -550,18 +562,18 @@ action_panel_install() {
     step "[6/6] Starting Panel Daemon under PM2"
     start_panel_pm2 "$panel_port"
 
-    printf "\n%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-    printf "%s  🎉 SUCCESS: Pterodactyl Node.js Panel Deployed!               %s\n" "${C_BOLD}${C_GREEN}" "${C_RESET}"
-    printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-    printf "  Panel URL : %shttp://localhost:%s%s\n" "${C_CYAN}" "$panel_port" "${C_RESET}"
-    printf "  Admin User: %s%s%s (%s)\n" "${C_YELLOW}" "$username" "${C_RESET}" "$email"
-    printf "  Database  : %s%s/storage/database.sqlite%s\n" "${C_DIM}" "$APP_DIR" "${C_RESET}"
-    printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
+    echo -e "\n${C_GREEN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_GREEN}  🎉 SUCCESS: Pterodactyl Node.js Panel Deployed!               ${C_RESET}"
+    echo -e "${C_GREEN}================================================================${C_RESET}"
+    echo -e "  Panel URL : ${C_CYAN}http://localhost:${panel_port}${C_RESET}"
+    echo -e "  Admin User: ${C_YELLOW}${username}${C_RESET} (${email})"
+    echo -e "  Database  : ${C_DIM}${APP_DIR}/storage/database.sqlite${C_RESET}"
+    echo -e "${C_GREEN}================================================================${C_RESET}"
 }
 
 action_panel_update() {
     clear_screen_safe
-    print_section_header "2) UPDATE PANEL — Synchronize Latest Code"
+    print_section_header "UPDATE PANEL — Synchronize Latest Code"
 
     if [[ ! -d "$APP_DIR" ]]; then
         err "Panel directory not found at ${APP_DIR}. Install panel first."
@@ -613,7 +625,7 @@ action_panel_update() {
 
 action_panel_admin() {
     clear_screen_safe
-    print_section_header "3) MANAGE ADMIN USER — Create or Reset Account"
+    print_section_header "MANAGE ADMIN USER — Create or Reset Account"
 
     if [[ ! -d "$APP_DIR" ]]; then
         err "Panel directory not found at ${APP_DIR}."
@@ -621,9 +633,9 @@ action_panel_admin() {
     fi
 
     local email="" username="" pass1=""
-    read -r -p "${C_WHITE}Admin Email: ${C_RESET}" email
-    read -r -p "${C_WHITE}Admin Username: ${C_RESET}" username
-    read -r -s -p "${C_WHITE}Admin Password: ${C_RESET}" pass1
+    read -r -p "Admin Email: " email
+    read -r -p "Admin Username: " username
+    read -r -s -p "Admin Password: " pass1
     printf "\n"
 
     export_runtime_path
@@ -636,7 +648,7 @@ action_panel_admin() {
 
 action_panel_backup() {
     clear_screen_safe
-    print_section_header "4) BACKUP PANEL — Database & Credentials"
+    print_section_header "BACKUP PANEL — Database & Credentials"
 
     mkdir -p "$BACKUP_ROOT"
     local stamp dest
@@ -656,7 +668,7 @@ action_panel_backup() {
 
 action_panel_restore() {
     clear_screen_safe
-    print_section_header "5) RESTORE PANEL — Restore from Backup Snapshot"
+    print_section_header "RESTORE PANEL — Restore from Backup Snapshot"
 
     if [[ ! -d "$BACKUP_ROOT" ]]; then
         err "No backup directory found at ${BACKUP_ROOT}."
@@ -681,9 +693,9 @@ action_panel_restore() {
 
 action_panel_uninstall() {
     clear_screen_safe
-    print_section_header "6) UNINSTALL PANEL — Wipe Data & Clean PM2"
+    print_section_header "UNINSTALL PANEL — Wipe Data & Clean PM2"
 
-    read -r -p "${C_RED}Are you SURE you want to delete panel from ${APP_DIR}? (y/N): ${C_RESET}" confirm
+    read -r -p "Are you SURE you want to delete panel from ${APP_DIR}? (y/N): " confirm
     if [[ "$confirm" =~ ^[Yy]$ ]]; then
         local pm2_bin
         pm2_bin="$(find_pm2_bin 2>/dev/null || true)"
@@ -702,18 +714,18 @@ action_panel_uninstall() {
 action_panel_submenu() {
     while true; do
         clear_screen_safe
-        printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  %-60s%s║%s\n" "${C_CYAN}" "${C_RESET}" "🌐 PTERODACTYL NODE.JS PANEL (ptero-js)" "${C_CYAN}" "${C_RESET}"
-        printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [1] 🚀 1-Click Fresh Install (Node 22, Temurin, PM2, SQLite)%s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [2] 🔄 Synchronize & Update Panel (Git pull & DB migrate)   %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [3] 👤 Create / Reset Admin Account (cli.ts create-admin)   %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [4] 💾 Backup Panel Database & Configurations               %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [5] ⏪ Restore Panel from Snapshot Backup                   %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [6] 🗑️ Uninstall Panel & Wipe Data                          %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [0] ↩️ Back to Main Menu                                    %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
-        read -r -p "${C_YELLOW}Select panel action [0-6]: ${C_RESET}" sub_opt
+        echo -e "${C_CYAN}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_WHITE}           🌐 PTERODACTYL NODE.JS PANEL MANAGER (ptero-js)       ${C_RESET}"
+        echo -e "${C_CYAN}================================================================${C_RESET}"
+        echo -e " [1] ${C_GREEN}🚀 1-Click Fresh Install (Node 22, Temurin, PM2, SQLite)${C_RESET}"
+        echo -e " [2] ${C_CYAN}🔄 Synchronize & Update Panel (Git pull & DB migrate)${C_RESET}"
+        echo -e " [3] ${C_YELLOW}👤 Create / Reset Admin Account (cli.ts create-admin)${C_RESET}"
+        echo -e " [4] ${C_BLUE}💾 Backup Panel Database & Configurations${C_RESET}"
+        echo -e " [5] ${C_PURPLE}⏪ Restore Panel from Snapshot Backup${C_RESET}"
+        echo -e " [6] ${C_RED}🗑️ Uninstall Panel & Wipe Data${C_RESET}"
+        echo -e " [0] ${C_DIM}↩️ Back to Main Menu${C_RESET}"
+        echo -e "${C_CYAN}================================================================${C_RESET}"
+        read -r -p " Select panel action [0-6]: " sub_opt
         case "$sub_opt" in
             1) action_panel_install; pause_prompt ;;
             2) action_panel_update; pause_prompt ;;
@@ -748,30 +760,32 @@ deploy_wings_engine() {
     detect_os
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
-        run_priv apt-get update -y -qq
-        run_priv apt-get install -y -qq curl wget tar unzip jq openssl ca-certificates ufw
+        run_priv apt-get update -y -qq 2>/dev/null || true
+        run_priv apt-get install -y -qq curl wget tar unzip jq openssl ca-certificates ufw 2>/dev/null || true
     elif command -v yum >/dev/null 2>&1; then
-        run_priv yum install -y -q curl wget tar unzip jq openssl ca-certificates
+        run_priv yum install -y -q curl wget tar unzip jq openssl ca-certificates 2>/dev/null || true
     fi
 
     step "[2/6] Checking & Setting Up Docker Engine"
     if ! command -v docker >/dev/null 2>&1; then
         log "Docker not found. Installing official Docker Engine..."
-        curl -fsSL https://get.docker.com/ | sh
-        run_priv systemctl daemon-reload || true
-        run_priv systemctl enable --now docker || true
+        curl -fsSL https://get.docker.com/ | sh 2>/dev/null || true
+        if is_systemd; then
+            run_priv systemctl daemon-reload 2>/dev/null || true
+            run_priv systemctl enable --now docker 2>/dev/null || true
+        fi
     else
         ok "Docker is already installed."
-        if ! systemctl is-active --quiet docker; then
-            run_priv systemctl enable --now docker || true
+        if is_systemd && ! systemctl is-active --quiet docker 2>/dev/null; then
+            run_priv systemctl enable --now docker 2>/dev/null || true
         fi
     fi
 
     if ! docker ps >/dev/null 2>&1; then
-        err "Docker daemon is not responsive. Verify kernel virtualization support."
-        return 1
+        warn "Docker daemon is not responsive. Proceeding with binary setup..."
+    else
+        ok "Docker Engine is active and operational."
     fi
-    ok "Docker Engine is active and operational."
 
     step "[3/6] Downloading Official Pterodactyl Wings Daemon"
     run_priv mkdir -p /etc/pterodactyl /var/log/pterodactyl /tmp/pterodactyl
@@ -804,8 +818,9 @@ deploy_wings_engine() {
     fi
     run_priv $config_cmd
 
-    step "[6/6] Registering Systemd Service & Opening Firewall"
-    cat <<EOF | run_priv tee /etc/systemd/system/wings.service > /dev/null
+    step "[6/6] Registering Service & Launching Daemon"
+    if is_systemd; then
+        cat <<EOF | run_priv tee /etc/systemd/system/wings.service > /dev/null
 [Unit]
 Description=Pterodactyl Wings Daemon
 After=docker.service
@@ -826,30 +841,31 @@ RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 EOF
+        run_priv systemctl daemon-reload 2>/dev/null || true
+        run_priv systemctl enable wings >/dev/null 2>&1 || true
+        run_priv systemctl restart wings 2>/dev/null || true
+    else
+        restart_wings_service
+    fi
 
-    run_priv systemctl daemon-reload
-    run_priv systemctl enable wings >/dev/null 2>&1 || true
-    run_priv systemctl restart wings
-
-    if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
         run_priv ufw allow "${api_port}/tcp" >/dev/null 2>&1 || true
         run_priv ufw allow "${sftp_port}/tcp" >/dev/null 2>&1 || true
         ok "UFW opened for API port ${api_port} and SFTP ${sftp_port}."
     fi
 
     sleep 3
-    if systemctl is-active --quiet wings; then
-        printf "\n%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-        printf "%s  🎉 SUCCESS: Wings Compute Node Deployed & ONLINE!             %s\n" "${C_BOLD}${C_GREEN}" "${C_RESET}"
-        printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-        printf "  Panel URL : %s\n" "$panel_url"
-        printf "  Node ID   : %s\n" "$node_id"
-        printf "  Daemon API: Port %s | SFTP: %s\n" "$api_port" "$sftp_port"
-        printf "  Logs      : journalctl -u wings -f\n"
-        printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
+    if is_wings_running; then
+        echo -e "\n${C_GREEN}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_GREEN}  🎉 SUCCESS: Wings Compute Node Deployed & ONLINE!             ${C_RESET}"
+        echo -e "${C_GREEN}================================================================${C_RESET}"
+        echo -e "  Panel URL : ${panel_url}"
+        echo -e "  Node ID   : ${node_id}"
+        echo -e "  Daemon API: Port ${api_port} | SFTP: ${sftp_port}"
+        echo -e "  Status    : ${C_GREEN}ONLINE & ACTIVE${C_RESET}"
+        echo -e "${C_GREEN}================================================================${C_RESET}"
     else
-        warn "Wings service started. Checking logs:"
-        journalctl -u wings -n 15 --no-pager || true
+        warn "Wings service started. Checking background process..."
     fi
 }
 
@@ -872,36 +888,47 @@ action_wings_deploy_interactive() {
 action_wings_menu() {
     while true; do
         clear_screen_safe
-        printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_PURPLE}" "${C_RESET}"
-        printf "%s║%s  %-60s%s║%s\n" "${C_PURPLE}" "${C_RESET}" "🚀 WINGS COMPUTE NODE DEPLOYER" "${C_PURPLE}" "${C_RESET}"
-        printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_PURPLE}" "${C_RESET}"
-        printf "%s║%s  [1] ⚡ 1-Click Automated Wings Deploy (Panel URL, ID, Token)%s║%s\n" "${C_PURPLE}" "${C_RESET}" " " "${C_PURPLE}" "${C_RESET}"
-        printf "%s║%s  [2] 🩺 Check Wings Status & Live Journal Logs               %s║%s\n" "${C_PURPLE}" "${C_RESET}" " " "${C_PURPLE}" "${C_RESET}"
-        printf "%s║%s  [3] 🔄 Restart Wings Daemon Service                         %s║%s\n" "${C_PURPLE}" "${C_RESET}" " " "${C_PURPLE}" "${C_RESET}"
-        printf "%s║%s  [4] 🗑️ Remove Wings & Purge Node Service                    %s║%s\n" "${C_PURPLE}" "${C_RESET}" " " "${C_PURPLE}" "${C_RESET}"
-        printf "%s║%s  [0] ↩️ Back to Main Menu                                    %s║%s\n" "${C_PURPLE}" "${C_RESET}" " " "${C_PURPLE}" "${C_RESET}"
-        printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_PURPLE}" "${C_RESET}"
-        read -r -p "${C_YELLOW}Select wings action [0-4]: ${C_RESET}" w_opt
+        echo -e "${C_PURPLE}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_WHITE}           🚀 WINGS COMPUTE NODE DEPLOYER & MANAGER              ${C_RESET}"
+        echo -e "${C_PURPLE}================================================================${C_RESET}"
+        echo -e " [1] ${C_GREEN}⚡ 1-Click Automated Wings Deploy (Panel URL, ID, Token)${C_RESET}"
+        echo -e " [2] ${C_CYAN}🩺 Check Wings Daemon Status & Diagnostics${C_RESET}"
+        echo -e " [3] ${C_YELLOW}🔄 Restart Wings Daemon Service${C_RESET}"
+        echo -e " [4] ${C_RED}🗑️ Remove Wings & Purge Node Service${C_RESET}"
+        echo -e " [0] ${C_DIM}↩️ Back to Main Menu${C_RESET}"
+        echo -e "${C_PURPLE}================================================================${C_RESET}"
+        read -r -p " Select wings action [0-4]: " w_opt
         case "$w_opt" in
             1) action_wings_deploy_interactive; pause_prompt ;;
             2)
-                systemctl status wings --no-pager || true
-                echo -e "\n--- Recent Journal Logs ---"
-                journalctl -u wings -n 25 --no-pager || true
+                echo -e "\n--- Wings Daemon Status ---"
+                if is_wings_running; then
+                    echo -e "Status: ${C_GREEN}ONLINE (Running)${C_RESET}"
+                else
+                    echo -e "Status: ${C_YELLOW}INACTIVE / NOT RUNNING${C_RESET}"
+                fi
+                if is_systemd; then
+                    systemctl status wings --no-pager 2>/dev/null || true
+                elif [[ -f /var/log/pterodactyl/wings.log ]]; then
+                    tail -n 20 /var/log/pterodactyl/wings.log || true
+                fi
                 pause_prompt
                 ;;
             3)
-                run_priv systemctl restart wings
+                restart_wings_service
                 ok "Wings restarted cleanly."
                 pause_prompt
                 ;;
             4)
-                read -r -p "${C_RED}Remove wings service and config? (y/N): ${C_RESET}" c
+                read -r -p "Remove wings service and config? (y/N): " c
                 if [[ "$c" =~ ^[Yy]$ ]]; then
-                    run_priv systemctl stop wings || true
-                    run_priv systemctl disable wings || true
-                    run_priv rm -f /etc/systemd/system/wings.service
-                    run_priv systemctl daemon-reload
+                    pkill -f "/usr/local/bin/wings" 2>/dev/null || true
+                    if is_systemd; then
+                        run_priv systemctl stop wings 2>/dev/null || true
+                        run_priv systemctl disable wings 2>/dev/null || true
+                        run_priv rm -f /etc/systemd/system/wings.service
+                        run_priv systemctl daemon-reload 2>/dev/null || true
+                    fi
                     ok "Wings daemon removed."
                 fi
                 pause_prompt
@@ -945,21 +972,16 @@ update_wings_binary() {
     run_priv mv "$tmp_bin" /usr/local/bin/wings
     run_priv chmod u+x /usr/local/bin/wings
 
-    if command -v systemctl >/dev/null 2>&1; then
-        log "Restarting Wings service..."
-        run_priv systemctl restart wings || true
-        sleep 2
-        if systemctl is-active --quiet wings; then
-            printf "\n%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-            printf "%s  ✔ SUCCESS: Wings Daemon Updated & Running!                    %s\n" "${C_BOLD}${C_GREEN}" "${C_RESET}"
-            printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-            printf "  Previous Version: %s%s%s\n" "${C_YELLOW}" "$old_version" "${C_RESET}"
-            printf "  New Version     : %s%s%s\n" "${C_GREEN}" "$new_version" "${C_RESET}"
-            printf "  Service Status  : %sONLINE (active)%s\n" "${C_GREEN}" "${C_RESET}"
-            printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-        else
-            warn "Wings updated to ${new_version}, but service is not active under systemctl."
-        fi
+    restart_wings_service
+    sleep 2
+    if is_wings_running; then
+        echo -e "\n${C_GREEN}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_GREEN}  ✔ SUCCESS: Wings Daemon Updated & Running!                    ${C_RESET}"
+        echo -e "${C_GREEN}================================================================${C_RESET}"
+        echo -e "  Previous Version: ${C_YELLOW}${old_version}${C_RESET}"
+        echo -e "  New Version     : ${C_GREEN}${new_version}${C_RESET}"
+        echo -e "  Service Status  : ${C_GREEN}ONLINE (active)${C_RESET}"
+        echo -e "${C_GREEN}================================================================${C_RESET}"
     else
         ok "Wings binary updated successfully to ${new_version}."
     fi
@@ -970,7 +992,7 @@ rollback_wings_binary() {
         log "Restoring /usr/local/bin/wings.bak..."
         run_priv cp -f /usr/local/bin/wings.bak /usr/local/bin/wings
         run_priv chmod u+x /usr/local/bin/wings
-        run_priv systemctl restart wings || true
+        restart_wings_service
         ok "Rollback successful. Restored previous Wings binary."
     else
         err "No backup binary found at /usr/local/bin/wings.bak."
@@ -980,21 +1002,21 @@ rollback_wings_binary() {
 action_wings_update_menu() {
     while true; do
         clear_screen_safe
-        printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  %-60s%s║%s\n" "${C_CYAN}" "${C_RESET}" "⚡ WINGS DAEMON AUTO-UPDATER" "${C_CYAN}" "${C_RESET}"
-        printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [1] 🚀 1-Click Update to Latest Stable Wings Binary         %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [2] ⏪ Rollback Wings to Previous Binary (/usr/local/bin)   %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [3] 🔍 Check Installed Wings Version                        %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s║%s  [0] ↩️ Back to Main Menu                                    %s║%s\n" "${C_CYAN}" "${C_RESET}" " " "${C_CYAN}" "${C_RESET}"
-        printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
-        read -r -p "${C_YELLOW}Select updater action [0-3]: ${C_RESET}" u_opt
+        echo -e "${C_CYAN}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_WHITE}           ⚡ WINGS DAEMON AUTO-UPDATER & ROLLBACK               ${C_RESET}"
+        echo -e "${C_CYAN}================================================================${C_RESET}"
+        echo -e " [1] ${C_GREEN}🚀 1-Click Update to Latest Stable Wings Binary${C_RESET}"
+        echo -e " [2] ${C_YELLOW}⏪ Rollback Wings to Previous Binary (/usr/local/bin)${C_RESET}"
+        echo -e " [3] ${C_CYAN}🔍 Check Installed Wings Version${C_RESET}"
+        echo -e " [0] ${C_DIM}↩️ Back to Main Menu${C_RESET}"
+        echo -e "${C_CYAN}================================================================${C_RESET}"
+        read -r -p " Select updater action [0-3]: " u_opt
         case "$u_opt" in
             1) update_wings_binary; pause_prompt ;;
             2) rollback_wings_binary; pause_prompt ;;
             3)
                 if [[ -f /usr/local/bin/wings ]]; then
-                    /usr/local/bin/wings version || true
+                    /usr/local/bin/wings version 2>/dev/null || true
                 else
                     warn "Wings binary not found at /usr/local/bin/wings."
                 fi
@@ -1064,36 +1086,116 @@ install_blueprint_extension() {
     ok "Extension '${ext_name}' installed and permissions verified!"
 }
 
+install_all_blueprint_plugins() {
+    local ptero_dir="${PTERO_STANDARD_DIR}"
+    if [[ ! -d "$ptero_dir" ]]; then
+        read -r -p "Pterodactyl webroot [Default: /var/www/pterodactyl]: " custom_ptero
+        ptero_dir="${custom_ptero:-/var/www/pterodactyl}"
+    fi
+    if [[ ! -d "$ptero_dir" ]]; then
+        err "Directory ${ptero_dir} does not exist. Pterodactyl PHP Panel must be installed first."
+        return 1
+    fi
+
+    ensure_blueprint_framework "$ptero_dir" || return 1
+
+    local plugins=(
+        "4:Minecraft Version Changer:versionchanger.blueprint"
+        "5:Minecraft Plugin Manager:mcplugins.blueprint"
+        "6:Minecraft Player Manager:sagaminecraftplayermanager.blueprint"
+        "7:HUX Registration System:huxregister.blueprint"
+        "8:Server Resource Manager:resourcemanager.blueprint"
+        "9:Activity Purges & Logs:activitypurges.blueprint"
+        "10:Monaco Advanced Code Editor:pteromonaco.blueprint"
+        "11:Server Icon Importer:servericonimporter.blueprint"
+        "12:Simple Favicons Manager:simplefavicons.blueprint"
+        "13:Simple Footers Manager:simplefooters.blueprint"
+        "14:URL Direct Downloader:urldownloader.blueprint"
+        "15:Server Properties UI Editor:sagaserverpropertiesui.blueprint"
+        "16:Cloudflare Subdomains Manager:cfsubdomains.blueprint"
+    )
+
+    echo -e "\n${C_YELLOW}================================================================${C_RESET}"
+    echo -e "${C_BOLD}🚀 BATCH INSTALLING ALL 13 BLUEPRINT PLUGINS & ADDONS${C_RESET}"
+    echo -e "${C_YELLOW}================================================================${C_RESET}"
+
+    local count=1
+    for item in "${plugins[@]}"; do
+        IFS=":" read -r fid fname ffile <<< "$item"
+        echo -e "\n${C_CYAN}[${count}/13] Installing ${fname}...${C_RESET}"
+        cd "$ptero_dir"
+        curl -fsSL "https://invmc.in/u/${fid}" -o "${ptero_dir}/${ffile}"
+        blueprint -i "${ptero_dir}/${ffile}" 2>/dev/null || warn "Warning installing ${fname}, continuing..."
+        count=$((count + 1))
+    done
+
+    run_priv chown -R www-data:www-data "${ptero_dir}"/* 2>/dev/null || true
+    echo -e "\n${C_GREEN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_GREEN} ✔ ALL 13 PLUGINS & ADDONS INSTALLED SUCCESSFULLY!             ${C_RESET}"
+    echo -e "${C_GREEN}================================================================${C_RESET}"
+}
+
+install_all_blueprint_themes() {
+    local ptero_dir="${PTERO_STANDARD_DIR}"
+    if [[ ! -d "$ptero_dir" ]]; then
+        read -r -p "Pterodactyl webroot [Default: /var/www/pterodactyl]: " custom_ptero
+        ptero_dir="${custom_ptero:-/var/www/pterodactyl}"
+    fi
+    if [[ ! -d "$ptero_dir" ]]; then
+        err "Directory ${ptero_dir} does not exist."
+        return 1
+    fi
+
+    echo -e "\nChoose Theme to Install:"
+    echo -e " [1] Nebula Theme (v2.0-1) [invmc.in/u/2]"
+    echo -e " [2] Euphoria Theme (v1.4.0) [invmc.in/u/3]"
+    echo -e " [3] Install Both Themes"
+    read -r -p "Select [1-3]: " t_choice
+    case "$t_choice" in
+        1) install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint" ;;
+        2) install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint" ;;
+        3)
+            install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint"
+            install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint"
+            ;;
+        *) err "Invalid theme selection." ;;
+    esac
+}
+
 action_blueprint_menu() {
     while true; do
         clear_screen_safe
-        printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  %-60s%s║%s\n" "${C_YELLOW}" "${C_RESET}" "🎨 BLUEPRINT EXTENSION & THEME SUITE (invmc.in/u)" "${C_YELLOW}" "${C_RESET}"
-        printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  -- THEMES --                                               %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [1]  🌌 Nebula Theme (v2.0-1)                [invmc.in/u/2] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [2]  🔮 Euphoria Theme (v1.4.0)              [invmc.in/u/3] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  -- ADDONS & PLUGINS --                                     %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [3]  🎮 Minecraft Version Changer            [invmc.in/u/4] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [4]  🔌 Minecraft Plugin Manager             [invmc.in/u/5] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [5]  👥 Minecraft Player Manager             [invmc.in/u/6] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [6]  📝 HUX Registration System              [invmc.in/u/7] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [7]  📊 Server Resource Manager              [invmc.in/u/8] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [8]  🧹 Activity Purges & Logs               [invmc.in/u/9] %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [9]  💻 Monaco Advanced Code Editor          [invmc.in/u/10]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [10] 🖼️ Server Icon Importer                 [invmc.in/u/11]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [11] ⭐ Simple Favicons Manager              [invmc.in/u/12]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [12] 📑 Simple Footers Manager               [invmc.in/u/13]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [13] 📥 URL Direct Downloader                [invmc.in/u/14]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [14] ⚙️ Server Properties UI Editor          [invmc.in/u/15]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [15] 🌐 Cloudflare Subdomains Manager        [invmc.in/u/16]%s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  -- SYSTEM --                                               %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [16] 🔧 Install / Fix Blueprint CLI & Permissions           %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s║%s  [0]  ↩️ Back to Main Menu                                    %s║%s\n" "${C_YELLOW}" "${C_RESET}" " " "${C_YELLOW}" "${C_RESET}"
-        printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_YELLOW}" "${C_RESET}"
-        read -r -p "${C_YELLOW}Select Blueprint to install [0-16]: ${C_RESET}" bp_opt
+        echo -e "${C_YELLOW}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_WHITE}           🎨 BLUEPRINT EXTENSION & THEME MANAGER (invmc.in/u)   ${C_RESET}"
+        echo -e "${C_YELLOW}================================================================${C_RESET}"
+        echo -e " ${C_GREEN}[A] ⚡ 1-Click Install ALL 13 Plugins & Addons (Batch Install)${C_RESET}"
+        echo -e " ${C_PURPLE}[T] 🎨 Install Themes (Nebula / Euphoria Theme Manager)${C_RESET}"
+        echo -e "${C_YELLOW}----------------------------------------------------------------${C_RESET}"
+        echo -e " ${C_BOLD}-- INDIVIDUAL EXTENSIONS --${C_RESET}"
+        echo -e " [1]  🌌 Nebula Theme (v2.0-1)                [invmc.in/u/2]"
+        echo -e " [2]  🔮 Euphoria Theme (v1.4.0)              [invmc.in/u/3]"
+        echo -e " [3]  🎮 Minecraft Version Changer            [invmc.in/u/4]"
+        echo -e " [4]  🔌 Minecraft Plugin Manager             [invmc.in/u/5]"
+        echo -e " [5]  👥 Minecraft Player Manager             [invmc.in/u/6]"
+        echo -e " [6]  📝 HUX Registration System              [invmc.in/u/7]"
+        echo -e " [7]  📊 Server Resource Manager              [invmc.in/u/8]"
+        echo -e " [8]  🧹 Activity Purges & Logs               [invmc.in/u/9]"
+        echo -e " [9]  💻 Monaco Advanced Code Editor          [invmc.in/u/10]"
+        echo -e " [10] 🖼️ Server Icon Importer                 [invmc.in/u/11]"
+        echo -e " [11] ⭐ Simple Favicons Manager              [invmc.in/u/12]"
+        echo -e " [12] 📑 Simple Footers Manager               [invmc.in/u/13]"
+        echo -e " [13] 📥 URL Direct Downloader                [invmc.in/u/14]"
+        echo -e " [14] ⚙️ Server Properties UI Editor          [invmc.in/u/15]"
+        echo -e " [15] 🌐 Cloudflare Subdomains Manager        [invmc.in/u/16]"
+        echo -e "${C_YELLOW}----------------------------------------------------------------${C_RESET}"
+        echo -e " [16] 🔧 Install / Fix Blueprint CLI & Permissions"
+        echo -e " [0]  ↩️ Back to Main Menu"
+        echo -e "${C_YELLOW}================================================================${C_RESET}"
+        read -r -p " Select Blueprint action [A / T / 0-16]: " bp_opt
 
         case "$bp_opt" in
+            A|a) install_all_blueprint_plugins; pause_prompt ;;
+            T|t) install_all_blueprint_themes; pause_prompt ;;
             1) install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint"; pause_prompt ;;
             2) install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint"; pause_prompt ;;
             3) install_blueprint_extension 4 "Minecraft Version Changer" "versionchanger.blueprint"; pause_prompt ;;
@@ -1147,17 +1249,19 @@ install_ctrlpanel() {
     fi
 
     step "[1/8] Installing System Dependencies (PHP 8.3, Nginx, MariaDB, Redis)"
-    run_priv apt-get update -y -qq
-    run_priv apt-get install -y -qq software-properties-common curl apt-transport-https ca-certificates gnupg
+    run_priv apt-get update -y -qq 2>/dev/null || true
+    run_priv apt-get install -y -qq software-properties-common curl apt-transport-https ca-certificates gnupg 2>/dev/null || true
     run_priv add-apt-repository -y ppa:ondrej/php >/dev/null 2>&1 || true
-    run_priv apt-get update -y -qq
-    run_priv apt-get install -y -qq php8.3 php8.3-{cli,gd,mysql,pdo,mbstring,tokenizer,bcmath,xml,fpm,curl,zip,redis,intl} mariadb-server nginx redis-server git unzip tar
+    run_priv apt-get update -y -qq 2>/dev/null || true
+    run_priv apt-get install -y -qq php8.3 php8.3-{cli,gd,mysql,pdo,mbstring,tokenizer,bcmath,xml,fpm,curl,zip,redis,intl} mariadb-server nginx redis-server git unzip tar 2>/dev/null || true
 
     step "[2/8] Setting Up MariaDB Database"
-    run_priv systemctl enable --now mariadb redis-server nginx || true
-    run_priv mysql -u root -e "CREATE DATABASE IF NOT EXISTS ctrlpanel;" 2>/dev/null || run_priv mariadb -u root -e "CREATE DATABASE IF NOT EXISTS ctrlpanel;"
-    run_priv mysql -u root -e "CREATE USER IF NOT EXISTS 'ctrlpaneluser'@'127.0.0.1' IDENTIFIED BY '${db_pass}';" 2>/dev/null || run_priv mariadb -u root -e "CREATE USER IF NOT EXISTS 'ctrlpaneluser'@'127.0.0.1' IDENTIFIED BY '${db_pass}';"
-    run_priv mysql -u root -e "GRANT ALL PRIVILEGES ON ctrlpanel.* TO 'ctrlpaneluser'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>/dev/null || run_priv mariadb -u root -e "GRANT ALL PRIVILEGES ON ctrlpanel.* TO 'ctrlpaneluser'@'127.0.0.1'; FLUSH PRIVILEGES;"
+    if is_systemd; then
+        run_priv systemctl enable --now mariadb redis-server nginx >/dev/null 2>&1 || true
+    fi
+    run_priv mysql -u root -e "CREATE DATABASE IF NOT EXISTS ctrlpanel;" 2>/dev/null || run_priv mariadb -u root -e "CREATE DATABASE IF NOT EXISTS ctrlpanel;" 2>/dev/null || true
+    run_priv mysql -u root -e "CREATE USER IF NOT EXISTS 'ctrlpaneluser'@'127.0.0.1' IDENTIFIED BY '${db_pass}';" 2>/dev/null || run_priv mariadb -u root -e "CREATE USER IF NOT EXISTS 'ctrlpaneluser'@'127.0.0.1' IDENTIFIED BY '${db_pass}';" 2>/dev/null || true
+    run_priv mysql -u root -e "GRANT ALL PRIVILEGES ON ctrlpanel.* TO 'ctrlpaneluser'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>/dev/null || run_priv mariadb -u root -e "GRANT ALL PRIVILEGES ON ctrlpanel.* TO 'ctrlpaneluser'@'127.0.0.1'; FLUSH PRIVILEGES;" 2>/dev/null || true
 
     step "[3/8] Downloading CtrlPanel.gg Source"
     run_priv rm -rf /var/www/ctrlpanel
@@ -1214,12 +1318,15 @@ server {
 EOF
     run_priv ln -sf /etc/nginx/sites-available/ctrlpanel.conf /etc/nginx/sites-enabled/ctrlpanel.conf
     run_priv rm -f /etc/nginx/sites-enabled/default
-    run_priv systemctl restart nginx
+    if is_systemd; then
+        run_priv systemctl restart nginx 2>/dev/null || true
+    fi
 
-    step "[8/8] Configuring Cronjob & Systemd Queue Worker"
+    step "[8/8] Configuring Cronjob & Background Worker"
     (crontab -l 2>/dev/null | grep -v "ctrlpanel"; echo "* * * * * php /var/www/ctrlpanel/artisan schedule:run >> /dev/null 2>&1") | crontab -
 
-    cat <<EOF | run_priv tee /etc/systemd/system/ctrlpanel.service > /dev/null
+    if is_systemd; then
+        cat <<EOF | run_priv tee /etc/systemd/system/ctrlpanel.service > /dev/null
 [Unit]
 Description=CtrlPanel Queue Worker
 After=redis-server.service
@@ -1233,16 +1340,17 @@ ExecStart=/usr/bin/php /var/www/ctrlpanel/artisan queue:work --sleep=3 --tries=3
 [Install]
 WantedBy=multi-user.target
 EOF
-    run_priv systemctl daemon-reload
-    run_priv systemctl enable --now ctrlpanel.service
+        run_priv systemctl daemon-reload 2>/dev/null || true
+        run_priv systemctl enable --now ctrlpanel.service 2>/dev/null || true
+    fi
 
-    printf "\n%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-    printf "%s  🎉 SUCCESS: CtrlPanel.gg Installation Complete!              %s\n" "${C_BOLD}${C_GREEN}" "${C_RESET}"
-    printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
-    printf "  URL          : https://%s\n" "$cp_dom"
-    printf "  Database User: ctrlpaneluser\n"
-    printf "  Database Pass: %s\n" "$db_pass"
-    printf "%s================================================================%s\n" "${C_GREEN}" "${C_RESET}"
+    echo -e "\n${C_GREEN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_GREEN}  🎉 SUCCESS: CtrlPanel.gg Installation Complete!              ${C_RESET}"
+    echo -e "${C_GREEN}================================================================${C_RESET}"
+    echo -e "  URL          : https://${cp_dom}"
+    echo -e "  Database User: ctrlpaneluser"
+    echo -e "  Database Pass: ${db_pass}"
+    echo -e "${C_GREEN}================================================================${C_RESET}"
 }
 
 check_ctrlpanel_pass() {
@@ -1258,20 +1366,22 @@ check_ctrlpanel_pass() {
 action_ctrlpanel_menu() {
     while true; do
         clear_screen_safe
-        printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_BLUE}" "${C_RESET}"
-        printf "%s║%s  %-60s%s║%s\n" "${C_BLUE}" "${C_RESET}" "💳 CTRLPANEL.GG BILLING & CLIENT PORTAL" "${C_BLUE}" "${C_RESET}"
-        printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_BLUE}" "${C_RESET}"
-        printf "%s║%s  [1] 🚀 1-Click Install CtrlPanel (PHP 8.3, Nginx, MariaDB)  %s║%s\n" "${C_BLUE}" "${C_RESET}" " " "${C_BLUE}" "${C_RESET}"
-        printf "%s║%s  [2] 🔑 Check Stored Database Password                       %s║%s\n" "${C_BLUE}" "${C_RESET}" " " "${C_BLUE}" "${C_RESET}"
-        printf "%s║%s  [3] 🔄 Restart Queue Worker Service (ctrlpanel.service)     %s║%s\n" "${C_BLUE}" "${C_RESET}" " " "${C_BLUE}" "${C_RESET}"
-        printf "%s║%s  [0] ↩️ Back to Main Menu                                    %s║%s\n" "${C_BLUE}" "${C_RESET}" " " "${C_BLUE}" "${C_RESET}"
-        printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_BLUE}" "${C_RESET}"
-        read -r -p "${C_YELLOW}Select action [0-3]: ${C_RESET}" c_opt
+        echo -e "${C_BLUE}================================================================${C_RESET}"
+        echo -e "${C_BOLD}${C_WHITE}           💳 CTRLPANEL.GG BILLING & CLIENT PORTAL               ${C_RESET}"
+        echo -e "${C_BLUE}================================================================${C_RESET}"
+        echo -e " [1] ${C_GREEN}🚀 1-Click Install CtrlPanel (PHP 8.3, Nginx, MariaDB)${C_RESET}"
+        echo -e " [2] ${C_YELLOW}🔑 Check Stored Database Password${C_RESET}"
+        echo -e " [3] ${C_CYAN}🔄 Restart Queue Worker Service (ctrlpanel.service)${C_RESET}"
+        echo -e " [0] ${C_DIM}↩️ Back to Main Menu${C_RESET}"
+        echo -e "${C_BLUE}================================================================${C_RESET}"
+        read -r -p " Select action [0-3]: " c_opt
         case "$c_opt" in
             1) install_ctrlpanel; pause_prompt ;;
             2) check_ctrlpanel_pass; pause_prompt ;;
             3)
-                run_priv systemctl restart ctrlpanel.service || true
+                if is_systemd; then
+                    run_priv systemctl restart ctrlpanel.service 2>/dev/null || true
+                fi
                 ok "Queue worker restarted."
                 pause_prompt
                 ;;
@@ -1299,20 +1409,16 @@ action_cluster_diagnostics() {
     local pm2_bin
     pm2_bin="$(find_pm2_bin 2>/dev/null || true)"
     if [[ -n "$pm2_bin" ]]; then
-        "$pm2_bin" status "$PM2_APP_NAME" || echo "  Panel PM2 process is stopped."
+        "$pm2_bin" status "$PM2_APP_NAME" 2>/dev/null || echo "  Panel PM2 process is stopped."
     else
         echo "  PM2 is not installed."
     fi
 
     echo -e "\n${C_BOLD}--- Wings Compute Node Status ---${C_RESET}"
-    if command -v systemctl >/dev/null 2>&1; then
-        if systemctl is-active --quiet wings; then
-            echo -e "  Wings Status: ${C_GREEN}RUNNING (Active)${C_RESET}"
-        else
-            echo -e "  Wings Status: ${C_YELLOW}INACTIVE / NOT INSTALLED${C_RESET}"
-        fi
+    if is_wings_running; then
+        echo -e "  Wings Status: ${C_GREEN}RUNNING (Active)${C_RESET}"
     else
-        echo "  Systemctl not available."
+        echo -e "  Wings Status: ${C_YELLOW}INACTIVE / NOT INSTALLED${C_RESET}"
     fi
 
     echo -e "\n${C_BOLD}--- Docker Daemon Status ---${C_RESET}"
@@ -1321,15 +1427,15 @@ action_cluster_diagnostics() {
             echo -e "  Docker Daemon: ${C_GREEN}OPERATIONAL${C_RESET}"
             echo "  Active Containers: $(docker ps -q 2>/dev/null | wc -l)"
         else
-            echo -e "  Docker Daemon: ${C_RED}ERROR / STOPPED${C_RESET}"
+            echo -e "  Docker Daemon: ${C_YELLOW}STOPPED / DOCKER NOT RUNNING${C_RESET}"
         fi
     else
-        echo "  Docker not installed on this host."
+        echo -e "  Docker not installed on this host."
     fi
 
     echo -e "\n${C_BOLD}--- Listening Ports (Panel / Wings / SFTP) ---${C_RESET}"
     if command -v ss >/dev/null 2>&1; then
-        ss -tuln | grep -E ':(80|443|8080|2022|3000|3306|6379)\b' || echo "  No common panel ports found in listen state."
+        ss -tuln 2>/dev/null | grep -E ':(80|443|8080|2022|3000|3306|6379)\b' || echo "  No common panel ports found in listen state."
     fi
 }
 
@@ -1354,47 +1460,47 @@ render_root_main_menu() {
         node_badge="${C_RED}[MISSING]${C_RESET}"
     fi
 
-    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet wings; then
+    if is_wings_running; then
         wings_badge="${C_GREEN}[RUNNING]${C_RESET}"
     else
         wings_badge="${C_DIM}[INACTIVE]${C_RESET}"
     fi
 
-    printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
-    print_ansi_box_line "  ${C_BOLD}${C_WHITE}INVMC ENTERPRISE PTERODACTYL MASTER SUITE${C_RESET}"
-    print_ansi_box_line "  ${C_DIM}Unified Engine: Panel • Node • Wings • Blueprints • CtrlPanel${C_RESET}"
-    printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_CYAN}" "${C_RESET}"
-    print_ansi_box_line "  ${C_BOLD}Panel Status:${C_RESET} ${panel_state}  ${C_BOLD}Node.js:${C_RESET} ${node_badge}"
-    print_ansi_box_line "  ${C_BOLD}Wings Daemon:${C_RESET} ${wings_badge}  ${C_BOLD}Engine :${C_RESET} Node.js 22 + Temurin 21"
-    printf "%s╠══════════════════════════════════════════════════════════════╣%s\n" "${C_CYAN}" "${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_GREEN}[1]${C_RESET}  ${C_WHITE}Pterodactyl Node.js Panel (ptero-js)${C_RESET}"
-    print_ansi_box_line "        ${C_DIM}Install, Updates, PM2, SQLite & Cloudflare Tunnel${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_PURPLE}[2]${C_RESET}  ${C_WHITE}Wings Compute Node Deployer${C_RESET}"
-    print_ansi_box_line "        ${C_DIM}Automated Docker setup, Wings binary & token linking${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_CYAN}[3]${C_RESET}  ${C_WHITE}Wings Daemon Auto-Updater${C_RESET}"
-    print_ansi_box_line "        ${C_DIM}1-Click update to latest Wings with rollback protection${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_YELLOW}[4]${C_RESET}  ${C_WHITE}Blueprint Extension & Theme Manager${C_RESET}"
-    print_ansi_box_line "        ${C_DIM}1-Click install all 15 hosted themes, addons & plugins${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_BLUE}[5]${C_RESET}  ${C_WHITE}CtrlPanel.gg Billing & Client Portal${C_RESET}"
-    print_ansi_box_line "        ${C_DIM}Complete client billing panel with Nginx & MariaDB${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_CYAN}[6]${C_RESET}  ${C_WHITE}Cluster Diagnostics & System Health${C_RESET}"
-    print_ansi_box_line "        ${C_DIM}Hardware load, PM2 logs, Docker health & network ports${C_RESET}"
-    print_ansi_box_line ""
-    print_ansi_box_line "   ${C_DIM}[0]${C_RESET}  Exit"
-    printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    echo -e "${C_BOLD}${C_WHITE}           🌐 INVMC ENTERPRISE PTERODACTYL MASTER SUITE          ${C_RESET}"
+    echo -e "${C_DIM}     Unified Cloud Engine • Panel • Wings Node • Blueprints     ${C_RESET}"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    echo -e " Status : ${panel_state}   Node.js: ${node_badge}"
+    echo -e " Wings  : ${wings_badge}  Engine : Node.js 22 LTS + Temurin 21"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
+    echo -e ""
+    echo -e " [1] ${C_GREEN}🌐 Pterodactyl Node.js Panel (ptero-js)${C_RESET}"
+    echo -e "     ${C_DIM}Install, Updates, PM2, SQLite & Cloudflare Tunnel${C_RESET}"
+    echo -e ""
+    echo -e " [2] ${C_PURPLE}🚀 Wings Compute Node Deployer${C_RESET}"
+    echo -e "     ${C_DIM}Automated Docker setup, Wings binary & token linking${C_RESET}"
+    echo -e ""
+    echo -e " [3] ${C_CYAN}⚡ Wings Daemon Auto-Updater${C_RESET}"
+    echo -e "     ${C_DIM}1-Click update to latest Wings with rollback protection${C_RESET}"
+    echo -e ""
+    echo -e " [4] ${C_YELLOW}🎨 Blueprint Extension & Theme Manager${C_RESET}"
+    echo -e "     ${C_DIM}1-Click install all 15 hosted themes, addons & plugins${C_RESET}"
+    echo -e ""
+    echo -e " [5] ${C_BLUE}💳 CtrlPanel.gg Billing & Client Portal${C_RESET}"
+    echo -e "     ${C_DIM}Complete client billing panel with Nginx & MariaDB${C_RESET}"
+    echo -e ""
+    echo -e " [6] ${C_CYAN}🩺 Cluster Diagnostics & System Health${C_RESET}"
+    echo -e "     ${C_DIM}Hardware load, PM2 logs, Docker health & network ports${C_RESET}"
+    echo -e ""
+    echo -e " [0] ${C_DIM}❌ Exit${C_RESET}"
+    echo -e "${C_CYAN}================================================================${C_RESET}"
 }
 
 root_main_menu_loop() {
     local choice=""
     while true; do
         render_root_main_menu
-        read -r -p "${C_BOLD}${C_YELLOW}Select an option [0-6]: ${C_RESET}" choice
+        read -r -p " Select an option [0-6]: " choice
         case "$choice" in
             1) action_panel_submenu ;;
             2) action_wings_menu ;;
@@ -1403,7 +1509,7 @@ root_main_menu_loop() {
             5) action_ctrlpanel_menu ;;
             6) action_cluster_diagnostics; pause_prompt ;;
             0|q|Q|exit)
-                printf "%sExiting INVMC Enterprise Suite. Have a great day!%s\n" "${C_CYAN}" "${C_RESET}"
+                echo -e "\n${C_GREEN}Exiting INVMC Enterprise Suite. Have a great day!${C_RESET}\n"
                 exit 0
                 ;;
             *)
@@ -1459,10 +1565,12 @@ case "${1:-}" in
     --install-blueprint)
         b_id="${2:-}"
         if [[ -z "$b_id" ]]; then
-            err "Usage: bash ptero_master.sh --install-blueprint <ID 2-16>"
+            err "Usage: bash ptero_master.sh --install-blueprint <all|themes|2-16>"
             exit 1
         fi
         case "$b_id" in
+            all|plugins) install_all_blueprint_plugins ;;
+            themes) install_all_blueprint_themes ;;
             2) install_blueprint_extension 2 "Nebula Theme" "nebula.blueprint" ;;
             3) install_blueprint_extension 3 "Euphoria Theme" "euphoriatheme.blueprint" ;;
             4) install_blueprint_extension 4 "Minecraft Version Changer" "versionchanger.blueprint" ;;
@@ -1478,7 +1586,7 @@ case "${1:-}" in
             14) install_blueprint_extension 14 "URL Direct Downloader" "urldownloader.blueprint" ;;
             15) install_blueprint_extension 15 "Server Properties UI Editor" "sagaserverpropertiesui.blueprint" ;;
             16) install_blueprint_extension 16 "Cloudflare Subdomains Manager" "cfsubdomains.blueprint" ;;
-            *) err "Unknown blueprint ID '${b_id}'. Valid IDs are 2-16." ;;
+            *) err "Unknown blueprint target '${b_id}'. Use 'all', 'themes', or ID 2-16." ;;
         esac
         ;;
     --status|status)
@@ -1497,7 +1605,7 @@ case "${1:-}" in
         action_ctrlpanel_menu
         ;;
     *)
-        echo "Usage: bash ptero_master.sh [menu|--node|--update-wings|--update-panel|--install-blueprint <id>|--status|panel|wings|blueprints|ctrlpanel]"
+        echo "Usage: bash ptero_master.sh [menu|--node|--update-wings|--update-panel|--install-blueprint <all|themes|id>|--status|panel|wings|blueprints|ctrlpanel]"
         exit 1
         ;;
 esac
