@@ -18,7 +18,10 @@ PM2_APP_NAME="ptero-js"
 CF_PM2_APP_NAME="ptero-js-cloudflared"
 BACKUP_ROOT="${BACKUP_ROOT:-/var/backups/ptero-js}"
 PTERO_STANDARD_DIR="${PTERO_STANDARD_DIR:-/var/www/pterodactyl}"
-SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+SCRIPT_SOURCE_DIR="$(pwd)"
+if [[ ${#BASH_SOURCE[@]} -gt 0 && -n "${BASH_SOURCE[0]:-}" ]]; then
+    SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || pwd)"
+fi
 
 GITHUB_REPO_URL="https://github.com/JishnuTheGamer/ptero-js"
 GITHUB_GIT_URL="https://github.com/JishnuTheGamer/ptero-js.git"
@@ -69,9 +72,9 @@ clear_screen_safe() {
 
 print_section_header() {
     local title="$1"
-    printf "%b╔══════════════════════════════════════════════════════════════╗%b\n" "${C_CYAN}" "${C_RESET}"
-    printf "%b║%b  %b%-60s%b%b║%b\n" "${C_CYAN}" "${C_RESET}" "${C_BOLD}${C_WHITE}" "${title}" "${C_RESET}" "${C_CYAN}" "${C_RESET}"
-    printf "%b╚══════════════════════════════════════════════════════════════╝%b\n\n" "${C_CYAN}" "${C_RESET}"
+    printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
+    printf "%s║%s  %-60s%s║%s\n" "${C_CYAN}" "${C_RESET}" "${C_BOLD}${C_WHITE}${title}${C_RESET}" "${C_CYAN}" "${C_RESET}"
+    printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
 }
 
 print_ansi_box_line() {
