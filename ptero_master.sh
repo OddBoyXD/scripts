@@ -35,33 +35,16 @@ fi
 # 2. Terminal Colors & Logging Helpers
 # ------------------------------------------------------------------------------
 setup_colors() {
-    if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
-        local ncolors
-        ncolors="$(tput colors 2>/dev/null || echo 0)"
-        if [[ "$ncolors" -ge 8 ]]; then
-            C_RESET="$(tput sgr0)"
-            C_BOLD="$(tput bold)"
-            C_DIM="\033[2m"
-            C_RED="$(tput setaf 1)"
-            C_GREEN="$(tput setaf 2)"
-            C_YELLOW="$(tput setaf 3)"
-            C_BLUE="$(tput setaf 4)"
-            C_PURPLE="$(tput setaf 5)"
-            C_CYAN="$(tput setaf 6)"
-            C_WHITE="$(tput setaf 7)"
-            return
-        fi
-    fi
-    C_RESET="\033[0m"
-    C_BOLD="\033[1m"
-    C_DIM="\033[2m"
-    C_RED="\033[0;31m"
-    C_GREEN="\033[0;32m"
-    C_YELLOW="\033[1;33m"
-    C_BLUE="\033[0;34m"
-    C_PURPLE="\033[0;35m"
-    C_CYAN="\033[0;36m"
-    C_WHITE="\033[1;37m"
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_RED=$'\033[0;31m'
+    C_GREEN=$'\033[0;32m'
+    C_YELLOW=$'\033[1;33m'
+    C_BLUE=$'\033[0;34m'
+    C_PURPLE=$'\033[0;35m'
+    C_CYAN=$'\033[0;36m'
+    C_WHITE=$'\033[1;37m'
 }
 setup_colors
 
@@ -86,9 +69,9 @@ clear_screen_safe() {
 
 print_section_header() {
     local title="$1"
-    printf "%s╔══════════════════════════════════════════════════════════════╗%s\n" "${C_CYAN}" "${C_RESET}"
-    printf "%s║%s  %-60s%s║%s\n" "${C_CYAN}" "${C_RESET}" "${C_BOLD}${C_WHITE}${title}${C_RESET}" "${C_CYAN}" "${C_RESET}"
-    printf "%s╚══════════════════════════════════════════════════════════════╝%s\n\n" "${C_CYAN}" "${C_RESET}"
+    printf "%b╔══════════════════════════════════════════════════════════════╗%b\n" "${C_CYAN}" "${C_RESET}"
+    printf "%b║%b  %b%-60s%b%b║%b\n" "${C_CYAN}" "${C_RESET}" "${C_BOLD}${C_WHITE}" "${title}" "${C_RESET}" "${C_CYAN}" "${C_RESET}"
+    printf "%b╚══════════════════════════════════════════════════════════════╝%b\n\n" "${C_CYAN}" "${C_RESET}"
 }
 
 print_ansi_box_line() {
