@@ -34,9 +34,15 @@ done
 ln -sf /usr/local/bin/neofetch /usr/local/bin/fastfetch
 ln -sf /usr/local/bin/neofetch /usr/local/bin/screenfetch
 
-# 4. Install tmux config
+# 4. Install tmux config & permanent root@OddBoyXD prompt
 if [[ -f "$SCRIPT_DIR/config/tmux.conf" ]]; then
   install -m 644 "$SCRIPT_DIR/config/tmux.conf" /root/.tmux.conf
+fi
+if [[ -f "$SCRIPT_DIR/config/vps-prompt.sh" ]]; then
+  install -m 644 "$SCRIPT_DIR/config/vps-prompt.sh" /etc/profile.d/vps-prompt.sh
+  if ! grep -q "vps-prompt.sh" /root/.bashrc 2>/dev/null; then
+    printf "\n# Permanent root@OddBoyXD prompt\n[ -f /etc/profile.d/vps-prompt.sh ] && . /etc/profile.d/vps-prompt.sh\n" >> /root/.bashrc
+  fi
 fi
 
 # 5. Remind about restart env (never hardcoded in repo)

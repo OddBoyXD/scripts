@@ -38,7 +38,7 @@ def bar(pct, width=10):
 mem_pct = int(round((m["used"] / max(1, m["total"])) * 100))
 sh = os.path.basename(os.environ.get("SHELL", "bash"))
 info = [
-    BOLD + CYAN + "root@NewVps" + RESET + " (Altare Amsterdam)",
+    BOLD + CYAN + "root@OddBoyXD" + RESET + " (Altare Amsterdam)",
     "------------------------------------",
     CYAN + "OS:" + RESET + "      " + os_name,
     CYAN + "Kernel:" + RESET + "  " + platform.release(),
