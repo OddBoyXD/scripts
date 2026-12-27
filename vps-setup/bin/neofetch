@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+import os, platform, sys
+sys.path.insert(0, "/usr/local/lib")
+from vps_stats import get_memory, get_cpu, get_disk, get_uptime_str, fmt_bytes
+
+m = get_memory()
+c = get_cpu()
+d = get_disk()
+up = get_uptime_str()
+os_name = "Linux"
+try:
+    for line in open("/etc/os-release"):
+        if line.startswith("PRETTY_NAME="):
+            os_name = line.split("=", 1)[1].strip().strip(chr(34))
+            break
+except Exception:
+    pass
+
+CYAN = "\033[1;36m"
+BLUE = "\033[1;34m"
+GREEN = "\033[1;32m"
+RESET = "\033[0m"
+BOLD = "\033[1m"
+
+logo = [
+    CYAN + "     ___   __ __  ___   ____   ____  " + RESET,
+    CYAN + "    / _ | / // /_/ _ | / __ \\ / __/  " + RESET,
+    BLUE + "   / __ |/ /__/ __/ __ |/ /_/ / _/   " + RESET,
+    BLUE + "  /_/ |_|____/_/ /_/ |_|_.___/___/   " + RESET,
+    CYAN + "         Altare · VPS-only           " + RESET,
+    "",
+]
+
+def bar(pct, width=10):
+    f = max(0, min(width, round((pct / 100.0) * width)))
+    return GREEN + ("█" * f) + RESET + ("░" * (width - f))
+
+mem_pct = int(round((m["used"] / max(1, m["total"])) * 100))
+sh = os.path.basename(os.environ.get("SHELL", "bash"))
+info = [
+    BOLD + CYAN + "root@NewVps" + RESET + " (Altare Amsterdam)",
+    "------------------------------------",
+    CYAN + "OS:" + RESET + "      " + os_name,
+    CYAN + "Kernel:" + RESET + "  " + platform.release(),
+    CYAN + "Uptime:" + RESET + "  " + up,
+    CYAN + "Shell:" + RESET + "   " + sh,
+    CYAN + "CPU:" + RESET + "     %.2f vCPU (%d%% limit)" % (c["cores_float"], c["percent_max"]),
+    CYAN + "Memory:" + RESET + "  %s / %s (%d%%) [%s]" % (fmt_bytes(m["used"]), fmt_bytes(m["total"]), mem_pct, bar(mem_pct)),
+    CYAN + "Disk:" + RESET + "    %s / %s (%d%%) [%s]" % (fmt_bytes(d["used"]), fmt_bytes(d["total"]), d["pct"], bar(d["pct"])),
+    CYAN + "Host:" + RESET + "    " + os.environ.get("VPS_HOST", "Altare VPS"),
+    CYAN + "ID:" + RESET + "      " + os.environ.get("ALTARE_SERVER_ID", "VPS-only view"),
+]
+
+rows = max(len(logo), len(info))
+for i in range(rows):
+    left = logo[i] if i < len(logo) else " " * 37
+    right = info[i] if i < len(info) else ""
+    print(left + "  " + right)

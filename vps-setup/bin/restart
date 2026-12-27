@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Load from environment or /etc/altare-vps.env (never hardcode secrets in repo)
+if [[ -f /etc/altare-vps.env ]]; then
+  # shellcheck disable=SC1091
+  source /etc/altare-vps.env
+fi
+
+ALTARE_TOKEN="${ALTARE_TOKEN:-}"
+SERVER_ID="${ALTARE_SERVER_ID:-}"
+
+if [[ -z "$ALTARE_TOKEN" || -z "$SERVER_ID" ]]; then
+  echo "Missing ALTARE_TOKEN or ALTARE_SERVER_ID. Set them in /etc/altare-vps.env" >&2
+  exit 1
+fi
+
+if [[ "${1:-}" == "--check" ]]; then
+  exec /usr/local/bin/altr server info "$SERVER_ID" --token "$ALTARE_TOKEN"
+fi
+
+echo "Restarting Altare VPS (${SERVER_ID})..."
+echo "SSH will disconnect briefly and reconnect in ~15-30 seconds."
+exec /usr/local/bin/altr server restart "$SERVER_ID" --token "$ALTARE_TOKEN"

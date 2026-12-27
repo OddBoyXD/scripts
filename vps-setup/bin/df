@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, "/usr/local/lib")
+from vps_stats import get_disk, fmt_bytes
+
+argv = sys.argv[1:]
+if "--host" in argv:
+    os.execv("/usr/bin/df", ["/usr/bin/df"] + [a for a in argv if a != "--host"])
+
+flags = [a for a in argv if a.startswith("-")]
+paths = [a for a in argv if not a.startswith("-")]
+simple_flags = {"-h", "--human-readable", "-H", "--si", "-k", "-m", "-g", "-T", "--print-type", "-P"}
+if (not paths or paths == ["/"]) and all(fl in simple_flags for fl in flags):
+    human = any(fl in ("-h", "--human-readable", "-H", "--si") for fl in flags)
+    si = any(fl in ("-H", "--si") for fl in flags)
+    show_type = any(fl in ("-T", "--print-type") for fl in flags)
+    unit = 1024
+    if "-m" in flags: unit = 1024**2
+    elif "-g" in flags: unit = 1024**3
+    d = get_disk()
+    def fmt(v):
+        return fmt_bytes(v, si=si).replace("i", "") if human else str(int(v // unit))
+    pct_s = "%d%%" % d["pct"]
+    if show_type:
+        print("%-14s %-8s %6s %6s %6s %5s Mounted on" % ("Filesystem", "Type", "Size", "Used", "Avail", "Use%"))
+        print("%-14s %-8s %6s %6s %6s %5s /" % ("vps-disk", "cgroup", fmt(d["total"]), fmt(d["used"]), fmt(d["avail"]), pct_s))
+    else:
+        print("%-14s %6s %6s %6s %5s Mounted on" % ("Filesystem", "Size", "Used", "Avail", "Use%"))
+        print("%-14s %6s %6s %6s %5s /" % ("vps-disk", fmt(d["total"]), fmt(d["used"]), fmt(d["avail"]), pct_s))
+    raise SystemExit(0)
+
+os.execv("/usr/bin/df", ["/usr/bin/df"] + argv)

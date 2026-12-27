@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+import json
+import os
+import sqlite3
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+DB_FILE = "/root/.local/share/opencode/opencode.db"
+MODEL_FILE = "/root/.local/state/opencode/model.json"
+CONFIG_FILE = "/root/.config/opencode/opencode.jsonc"
+HWM_FILE = "/root/.local/state/sb-daily-ids.json"
+HMS_CACHE_FILE = "/root/.local/state/hms-quota-cache.json"
+TH_CACHE_FILE = "/root/.local/state/th-quota-cache.json"
+MUNITO_CACHE_FILE = "/root/.local/state/munito-quota-cache.json"
+QUOTUM_CACHE_FILE = "/root/.local/state/quotum-quota-cache.json"
+LIMIT = 200
+BAR_LEN = 10
+
+now = datetime.now(timezone.utc)
+today = now.strftime("%Y-%m-%d")
+start_ms = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+next_reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+rem_sec = max(0, int((next_reset - now).total_seconds()))
+rem_h = rem_sec // 3600
+rem_m = (rem_sec % 3600) // 60
+
+active_pid = "sandbase"
+active_mid = ""
+try:
+    if os.path.exists(MODEL_FILE):
+        with open(MODEL_FILE, "r", encoding="utf-8") as f:
+            m = json.load(f)
+        recent = m.get("recent") or []
+        if recent and isinstance(recent[0], dict):
+            pid = recent[0].get("providerID", "")
+            if pid in ("sandbase", "sandbase-2", "freepi", "hms", "tokenharbor", "munito", "quotum", "sybil"):
+                active_pid = pid
+                active_mid = recent[0].get("modelID", "")
+except Exception:
+    pass
+
+if active_pid == "munito":
+    models_cfg = {
+        "deepseek-ai/deepseek-v4.1-flash-1214": ("M-1214", 4_000_000),
+        "deepseek-ai/deepseek-v4.1-flash-1017": ("M-1017", 2_000_000),
+    }
+    label, lim = models_cfg.get(active_mid, ("M-4M", 4_000_000))
+    q = None
+    try:
+        if os.path.exists(MUNITO_CACHE_FILE):
+            with open(MUNITO_CACHE_FILE, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if time.time() - cached.get("ts", 0) < 60 and isinstance(cached.get("data"), dict):
+                q = cached["data"]
+    except Exception:
+        pass
+    if q is None:
+        try:
+            key = json.load(open(CONFIG_FILE, "r", encoding="utf-8"))["provider"]["munito"]["options"]["apiKey"]
+            req = urllib.request.Request(
+                "https://api.munito.ai/admin/v1/usage?range=24h&group_by=model",
+                headers={"Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+            )
+            with urllib.request.urlopen(req, timeout=8) as r:
+                raw = json.loads(r.read().decode("utf-8"))
+            by_model = {}
+            for g in raw.get("groups", []):
+                mid = g.get("id") or g.get("name") or ""
+                if mid:
+                    by_model[mid] = int(g.get("total_tokens", 0) or 0)
+            q = {"by_model": by_model}
+            tmp = MUNITO_CACHE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "data": q}, f)
+            os.replace(tmp, MUNITO_CACHE_FILE)
+        except Exception:
+            if os.path.exists(MUNITO_CACHE_FILE):
+                try:
+                    q = json.load(open(MUNITO_CACHE_FILE, "r", encoding="utf-8")).get("data")
+                except Exception:
+                    pass
+    if isinstance(q, dict):
+        used = int(q.get("by_model", {}).get(active_mid, 0) or 0)
+        used_m = used / 1_000_000
+        lim_m = lim / 1_000_000
+        filled = min(BAR_LEN, max(0, round((used / max(1, lim)) * BAR_LEN)))
+        bar = "█" * filled + "░" * (BAR_LEN - filled)
+        print(f"{label}: {used_m:.1f}/{lim_m:.0f}M [{bar}] | Reset: {rem_h:02d}h {rem_m:02d}m")
+        raise SystemExit(0)
+    print(f"{label}: N/A | Reset: {rem_h:02d}h {rem_m:02d}m")
+    raise SystemExit(0)
+
+if active_pid == "quotum":
+    q = None
+    try:
+        if os.path.exists(QUOTUM_CACHE_FILE):
+            with open(QUOTUM_CACHE_FILE, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if time.time() - cached.get("ts", 0) < 60 and isinstance(cached.get("data"), dict):
+                q = cached["data"]
+    except Exception:
+        pass
+    if q is None:
+        try:
+            key = json.load(open(CONFIG_FILE, "r", encoding="utf-8"))["provider"]["quotum"]["options"]["apiKey"]
+            req = urllib.request.Request(
+                "https://api.quotum.org/v1/usage",
+                headers={"Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+            )
+            with urllib.request.urlopen(req, timeout=6) as r:
+                raw = json.loads(r.read().decode("utf-8"))
+            free_info = (raw.get("balance") or {}).get("free") or {}
+            lim = int(free_info.get("limit", 4_000_000) or 4_000_000)
+            left = int(free_info.get("tokens_left", lim) or 0)
+            rst = free_info.get("reset", "")
+            q = {"used": max(0, lim - left), "limit": lim, "left": left, "reset": rst}
+            tmp = QUOTUM_CACHE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "data": q}, f)
+            os.replace(tmp, QUOTUM_CACHE_FILE)
+        except Exception:
+            if os.path.exists(QUOTUM_CACHE_FILE):
+                try:
+                    q = json.load(open(QUOTUM_CACHE_FILE, "r", encoding="utf-8")).get("data")
+                except Exception:
+                    pass
+    if isinstance(q, dict):
+        used_m = q["used"] / 1_000_000
+        lim_m = q["limit"] / 1_000_000
+        filled = min(BAR_LEN, max(0, round((q["used"] / max(1, q["limit"])) * BAR_LEN)))
+        bar = "█" * filled + "░" * (BAR_LEN - filled)
+        rh, rm = rem_h, rem_m
+        if q.get("reset"):
+            try:
+                rdt = datetime.fromisoformat(q["reset"].replace("Z", "+00:00"))
+                rs = max(0, int((rdt - now).total_seconds()))
+                rh, rm = rs // 3600, (rs % 3600) // 60
+            except Exception:
+                pass
+        print(f"QTM: {used_m:.1f}/{lim_m:.0f}M [{bar}] | Reset: {rh:02d}h {rm:02d}m")
+        raise SystemExit(0)
+    print(f"QTM: N/A | Reset: {rem_h:02d}h {rem_m:02d}m")
+    raise SystemExit(0)
+
+if active_pid == "sybil":
+    sybil_limit = 5_000_000
+    used_tokens = 0
+    try:
+        if os.path.exists(DB_FILE):
+            conn = sqlite3.connect(f"file:{DB_FILE}?mode=ro", uri=True, timeout=2.0)
+            rows = conn.execute(
+                "SELECT data FROM message WHERE time_created >= ?", (start_ms,)
+            ).fetchall()
+            conn.close()
+            for (raw,) in rows:
+                try:
+                    d = json.loads(raw)
+                    if d.get("role") != "assistant" or d.get("providerID") != "sybil":
+                        continue
+                    toks = d.get("tokens") or {}
+                    inp = int(toks.get("input", 0) or 0)
+                    cache_r = int(((toks.get("cache") or {}).get("read", 0)) or 0)
+                    used_tokens += inp + cache_r
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    used_m = used_tokens / 1_000_000
+    lim_m = sybil_limit / 1_000_000
+    filled = min(BAR_LEN, max(0, round((used_tokens / max(1, sybil_limit)) * BAR_LEN)))
+    bar = "█" * filled + "░" * (BAR_LEN - filled)
+    print(f"SYB: {used_m:.1f}/{lim_m:.0f}M [{bar}] | Reset: {rem_h:02d}h {rem_m:02d}m")
+    raise SystemExit(0)
+
+if active_pid == "freepi":
+    print("FreePI · Free")
+    raise SystemExit(0)
+
+if active_pid == "tokenharbor":
+    q = None
+    try:
+        if os.path.exists(TH_CACHE_FILE):
+            with open(TH_CACHE_FILE, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if time.time() - cached.get("ts", 0) < 60 and isinstance(cached.get("data"), dict):
+                q = cached["data"]
+    except Exception:
+        pass
+    if q is None:
+        try:
+            key = json.load(open(CONFIG_FILE, "r", encoding="utf-8"))["provider"]["tokenharbor"]["options"]["apiKey"]
+            req = urllib.request.Request(
+                "https://tokenharbor.ai/api/cli/free-tier",
+                headers={"Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+            )
+            with urllib.request.urlopen(req, timeout=5) as r:
+                q = json.loads(r.read().decode("utf-8"))
+            tmp = TH_CACHE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "data": q}, f)
+            os.replace(tmp, TH_CACHE_FILE)
+        except Exception:
+            if os.path.exists(TH_CACHE_FILE):
+                try:
+                    q = json.load(open(TH_CACHE_FILE, "r", encoding="utf-8")).get("data")
+                except Exception:
+                    pass
+    if isinstance(q, dict):
+        pct = min(100, max(0, int(round(float(q.get("used_pct", 0) or 0)))))
+        reqs = int(q.get("req_used", 0) or 0)
+        filled = min(BAR_LEN, max(0, round((pct / 100) * BAR_LEN)))
+        bar = "█" * filled + "░" * (BAR_LEN - filled)
+        rst_str = f"{rem_h:02d}h {rem_m:02d}m"
+        if q.get("reset_at"):
+            try:
+                rdt = datetime.fromisoformat(q["reset_at"].replace("Z", "+00:00"))
+                rs = max(0, int((rdt - now).total_seconds()))
+                days = rs // 86400
+                hrs = (rs % 86400) // 3600
+                mins = (rs % 3600) // 60
+                rst_str = f"{days}d {hrs:02d}h" if days > 0 else f"{hrs:02d}h {mins:02d}m"
+            except Exception:
+                pass
+        print(f"TH: {pct}% ({reqs}r) [{bar}] | Reset: {rst_str}")
+        raise SystemExit(0)
+    print(f"TH: N/A | Reset: {rem_h:02d}h {rem_m:02d}m")
+    raise SystemExit(0)
+
+if active_pid == "hms":
+    q = None
+    try:
+        if os.path.exists(HMS_CACHE_FILE):
+            with open(HMS_CACHE_FILE, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if time.time() - cached.get("ts", 0) < 60 and isinstance(cached.get("data"), dict):
+                q = cached["data"]
+    except Exception:
+        pass
+    if q is None:
+        try:
+            key = json.load(open(CONFIG_FILE, "r", encoding="utf-8"))["provider"]["hms"]["options"]["apiKey"]
+            req = urllib.request.Request(
+                "https://100milionseek.top/v1/models",
+                headers={"Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"}
+            )
+            with urllib.request.urlopen(req, timeout=5) as r:
+                used = int(r.headers.get("x-quota-used", "0") or "0")
+                lim = int(r.headers.get("x-quota-limit", "100000000") or "100000000")
+                rem = int(r.headers.get("x-quota-remaining", str(max(0, lim - used))) or "0")
+                rst = r.headers.get("x-quota-reset", "")
+            q = {"used": used, "limit": lim, "remaining": rem, "reset": rst}
+            tmp = HMS_CACHE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "data": q}, f)
+            os.replace(tmp, HMS_CACHE_FILE)
+        except Exception:
+            if os.path.exists(HMS_CACHE_FILE):
+                try:
+                    q = json.load(open(HMS_CACHE_FILE, "r", encoding="utf-8")).get("data")
+                except Exception:
+                    pass
+    if isinstance(q, dict):
+        used_m = q["used"] / 1_000_000
+        lim_m = q["limit"] / 1_000_000
+        filled = min(BAR_LEN, max(0, round((q["used"] / max(1, q["limit"])) * BAR_LEN)))
+        bar = "█" * filled + "░" * (BAR_LEN - filled)
+        rh, rm = rem_h, rem_m
+        if q.get("reset"):
+            try:
+                rdt = datetime.fromisoformat(q["reset"].replace("Z", "+00:00"))
+                rs = max(0, int((rdt - now).total_seconds()))
+                rh, rm = rs // 3600, (rs % 3600) // 60
+            except Exception:
+                pass
+        print(f"HMS: {used_m:.1f}/{lim_m:.0f}M [{bar}] | Reset: {rh:02d}h {rm:02d}m")
+        raise SystemExit(0)
+    print(f"HMS: N/A | Reset: {rem_h:02d}h {rem_m:02d}m")
+    raise SystemExit(0)
+
+seen = {"sandbase": set(), "sandbase-2": set()}
+changed = False
+try:
+    if os.path.exists(HWM_FILE):
+        with open(HWM_FILE, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        if saved.get("date") == today:
+            for k in seen:
+                seen[k] = set(saved.get(k, []))
+        else:
+            changed = True
+    else:
+        changed = True
+except Exception:
+    changed = True
+
+try:
+    if os.path.exists(DB_FILE):
+        conn = sqlite3.connect(f"file:{DB_FILE}?mode=ro", uri=True, timeout=2.0)
+        rows = conn.execute(
+            "SELECT id, data FROM message WHERE time_created >= ?", (start_ms,)
+        ).fetchall()
+        conn.close()
+        for mid, raw in rows:
+            try:
+                d = json.loads(raw)
+                if d.get("role") != "assistant":
+                    continue
+                pid = d.get("providerID", "")
+                if pid not in seen:
+                    continue
+                if d.get("error"):
+                    if mid in seen[pid]:
+                        seen[pid].discard(mid)
+                        changed = True
+                    continue
+                if mid not in seen[pid]:
+                    seen[pid].add(mid)
+                    changed = True
+            except Exception:
+                pass
+except Exception:
+    pass
+
+if changed:
+    try:
+        os.makedirs(os.path.dirname(HWM_FILE), exist_ok=True)
+        tmp = HWM_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({
+                "date": today,
+                "sandbase": sorted(seen["sandbase"]),
+                "sandbase-2": sorted(seen["sandbase-2"]),
+            }, f)
+        os.replace(tmp, HWM_FILE)
+    except Exception:
+        pass
+
+# Count real HTTP stream calls from opencode.log (matches Sandbase server-side 200/day limit)
+LOG_FILE = "/root/.local/share/opencode/log/opencode.log"
+log_count = 0
+try:
+    if os.path.exists(LOG_FILE):
+        prefix = f"timestamp={today}"
+        target_pid = f"providerID={active_pid} "
+        with open(LOG_FILE, "r", encoding="utf-8", errors="ignore") as lf:
+            for line in lf:
+                if prefix in line and "message=stream " in line and target_pid in line:
+                    log_count += 1
+except Exception:
+    pass
+
+count = max(len(seen[active_pid]), log_count)
+label = "SB2" if active_pid == "sandbase-2" else "SB1"
+filled = min(BAR_LEN, max(0, round((min(count, LIMIT) / LIMIT) * BAR_LEN)))
+bar = "█" * filled + "░" * (BAR_LEN - filled)
+print(f"{label}: {count}/{LIMIT} [{bar}] | Reset: {rem_h:02d}h {rem_m:02d}m")

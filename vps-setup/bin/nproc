@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import sys, os
+if "--host" in sys.argv[1:]:
+    os.execv("/usr/bin/nproc", ["/usr/bin/nproc"] + [a for a in sys.argv[1:] if a != "--host"])
+sys.path.insert(0, "/usr/local/lib")
+from vps_stats import get_cpu
+print(get_cpu()["cores_int"])
