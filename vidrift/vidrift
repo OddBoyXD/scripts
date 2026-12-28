@@ -1,0 +1,546 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -uo pipefail
+
+STATE_DIR="$HOME/.local/state/vidrift"
+HISTORY_FILE="$STATE_DIR/history.tsv"
+LAST_FILE="$STATE_DIR/last.tsv"
+mkdir -p "$STATE_DIR"
+touch "$HISTORY_FILE"
+
+# Theme
+R="\033[0m"
+B="\033[1m"
+D="\033[2m"
+C="\033[1;36m"
+G="\033[1;32m"
+Y="\033[1;33m"
+RD="\033[1;31m"
+M="\033[1;35m"
+
+FZF_UI=(
+  --ansi
+  --layout=reverse
+  --border=rounded
+  --margin=0,1
+  --padding=0,1
+  --info=inline
+  --color="border:cyan,prompt:cyan,pointer:green,header:yellow,info:dim,hl:cyan,hl+:bright-cyan"
+)
+
+urlencode() {
+  printf '%s' "$1" | jq -sRr @uri
+}
+
+banner() {
+  clear
+  local hist_n=0
+  [[ -s "$HISTORY_FILE" ]] && hist_n="$(wc -l < "$HISTORY_FILE" | tr -d ' ')"
+  printf "${C}╭────────────────────────────────────────╮${R}\n"
+  printf "${C}│${R}  ${B}🎬 VIDRIFT${R} ${D}v3 · Movies · TV · Anime${R}   ${C}│${R}\n"
+  printf "${C}│${R}  ${D}Hindi Subs:${R} ${G}ON${R}  ${D}│  History:${R} ${Y}%-3s${R}        ${C}│${R}\n" "$hist_n"
+  printf "${C}╰────────────────────────────────────────╮${R}\n" | sed 's/╮/╯/'
+}
+
+save_history() {
+  local label="$1"
+  local url="$2"
+  printf "%s\t%s\n" "$label" "$url" > "$LAST_FILE"
+  local tmp="$HISTORY_FILE.tmp"
+  {
+    printf "%s\t%s\n" "$label" "$url"
+    grep -vF "$url" "$HISTORY_FILE" 2>/dev/null | head -n 24 || true
+  } > "$tmp"
+  mv -f "$tmp" "$HISTORY_FILE"
+}
+
+open_embed() {
+  local url="$1"
+  local label="$2"
+  if [[ "$url" != *"sub="* ]]; then
+    if [[ "$url" == *"?"* ]]; then url="${url}&sub=hi"; else url="${url}?sub=hi"; fi
+  fi
+  save_history "$label" "$url"
+  printf "\n${G}▶ Opening:${R} ${B}%s${R}\n" "$label"
+  printf "${D}%s${R}\n\n" "$url"
+  if command -v termux-open-url >/dev/null 2>&1; then
+    termux-open-url "$url" >/dev/null 2>&1 || true
+  else
+    printf "${Y}Open the URL above in your browser.${R}\n"
+  fi
+}
+
+# Clean wrapped details card before starting playback
+show_details_card() {
+  local tag="$1" title="$2" year="$3" rating="$4" runtime="$5" genres="$6" plot="$7" extra="${8:-}"
+  clear
+  printf "${C}╭────────────────────────────────────────╮${R}\n"
+  printf "${C}│${R}  ${B}%s${R}\n" "$title"
+  printf "${C}├────────────────────────────────────────┤${R}\n"
+  printf "${C}│${R}  ${Y}Type:${R}    %s\n" "$tag"
+  [[ -n "$year" ]]    && printf "${C}│${R}  ${Y}Year:${R}    %s\n" "$year"
+  [[ -n "$rating" ]]  && printf "${C}│${R}  ${Y}Rating:${R}  %s\n" "$rating"
+  [[ -n "$runtime" ]] && printf "${C}│${R}  ${Y}Length:${R}  %s\n" "$runtime"
+  [[ -n "$genres" ]]  && printf "${C}│${R}  ${Y}Genre:${R}   %s\n" "$genres"
+  [[ -n "$extra" ]]   && printf "${C}│${R}  ${Y}Info:${R}    %s\n" "$extra"
+  if [[ -n "$plot" ]]; then
+    printf "${C}├────────────────────────────────────────┤${R}\n"
+    printf "%s\n" "$plot" | tr '\n' ' ' | sed 's/<[^>]*>//g; s/  */ /g' | fold -s -w 38 | while IFS= read -r line; do
+      printf "${C}│${R}  ${D}%s${R}\n" "$line"
+    done
+  fi
+  printf "${C}╰────────────────────────────────────────╯${R}\n"
+}
+
+confirm_play() {
+  local prompt_text="${1:-Press Enter to PLAY  |  b to go back}"
+  printf "\n  ${G}[Enter]${R} %s\n" "$prompt_text"
+  local key=""
+  read -r -p "$(printf "  ${C}> ${R}")" key || return 1
+  case "$key" in
+    b|B|q|Q|back|no|n) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Search APIs
+search_cinemeta() {
+  local kind="$1" query="$2"
+  local q_lower q_first q_enc imdb_res cine_res
+  q_lower="$(printf '%s' "$query" | tr '[:upper:]' '[:lower:]')"
+  q_first="$(printf '%s' "$q_lower" | tr -cd 'a-z0-9' | cut -c1)"
+  [[ -n "$q_first" ]] || q_first="a"
+  q_enc="$(urlencode "$q_lower")"
+
+  if [[ "$kind" == "movie" ]]; then
+    imdb_res="$(curl -sS -m 12 "https://v3.sg.media-imdb.com/suggestion/${q_first}/${q_enc}.json" 2>/dev/null \
+      | jq -r '.d[]? | select((.id | startswith("tt")) and (.qid == "movie" or .qid == "tvMovie" or .qid == "video")) | "\(.id)\t\(.l) (\(.y // "?"))"' 2>/dev/null)"
+  else
+    imdb_res="$(curl -sS -m 12 "https://v3.sg.media-imdb.com/suggestion/${q_first}/${q_enc}.json" 2>/dev/null \
+      | jq -r '.d[]? | select((.id | startswith("tt")) and (.qid == "tvSeries" or .qid == "tvMiniSeries")) | "\(.id)\t\(.l) (\(.y // "?"))"' 2>/dev/null)"
+  fi
+
+  cine_res="$(curl -sS -m 12 "https://v3-cinemeta.strem.io/catalog/${kind}/top/search=${q_enc}.json" 2>/dev/null \
+    | jq -r '.metas[:15][]? | "\(.id)\t\(.name) (\(.releaseInfo // "?"))"' 2>/dev/null)"
+
+  {
+    [[ -n "$imdb_res" ]] && printf "%s\n" "$imdb_res"
+    [[ -n "$cine_res" ]] && printf "%s\n" "$cine_res"
+  } | awk -F'\t' 'NF>=2 && !seen[$1]++' | head -n 25
+}
+
+fetch_cinemeta_meta() {
+  local kind="$1" imdb_id="$2"
+  curl -sS -m 15 "https://v3-cinemeta.strem.io/meta/${kind}/${imdb_id}.json" 2>/dev/null
+}
+
+search_anilist() {
+  local query="$1"
+  local payload
+  payload="$(jq -n --arg s "$query" '{query:"query($s:String){Page(perPage:20){media(search:$s,type:ANIME){id title{english romaji} episodes seasonYear format}}}",variables:{s:$s}}')"
+  curl -sS -m 12 -X POST "https://graphql.anilist.co" \
+    -H "Content-Type: application/json" \
+    -d "$payload" 2>/dev/null \
+    | jq -r '.data.Page.media[]? | "\(.id)\t\(.episodes // 0)\t\(.title.english // .title.romaji) (\(.seasonYear // "?") · \(.episodes // "?") eps)"' 2>/dev/null
+}
+
+fetch_anilist_meta() {
+  local aid="$1"
+  curl -sS -m 12 -X POST "https://graphql.anilist.co" \
+    -H "Content-Type: application/json" \
+    -d "{\"query\":\"query{Media(id:${aid},type:ANIME){title{english romaji} seasonYear averageScore genres episodes duration description(asHtml:false)}}\"} " 2>/dev/null
+}
+
+fetch_anilist_episodes() {
+  local aid="$1" ep_count="$2"
+  local anizip_tsv
+  anizip_tsv="$(curl -sS -m 12 "https://api.ani.zip/mappings?anilist_id=${aid}" 2>/dev/null \
+    | jq -r '.episodes // {} | to_entries[] | select(.key | test("^[0-9]+$")) | "\(.key)\t\(.value.title.en // .value.title."x-jat" // .value.title.ja // "")"' 2>/dev/null \
+    | sort -n -t$'\t' -k1,1)"
+
+  local titles_tsv="$anizip_tsv"
+  if [[ -z "$titles_tsv" ]]; then
+    local raw real_count
+    raw="$(curl -sS -m 12 -X POST "https://graphql.anilist.co" \
+      -H "Content-Type: application/json" \
+      -d "{\"query\":\"query{Media(id:${aid},type:ANIME){episodes streamingEpisodes{title}}}\"}" 2>/dev/null)"
+    real_count="$(printf "%s" "$raw" | jq -r '.data.Media.episodes // empty' 2>/dev/null)"
+    [[ -n "$real_count" && "$real_count" -gt 0 ]] 2>/dev/null && ep_count="$real_count"
+    titles_tsv="$(printf "%s" "$raw" | jq -r '.data.Media.streamingEpisodes[]?.title // empty' 2>/dev/null \
+      | sed -nE 's/^Episode[[:space:]]+([0-9]+)[[:space:]]*[-:–][[:space:]]*(.*)$/\1\t\2/p' \
+      | sort -n -t$'\t' -k1,1 -u)"
+  fi
+
+  if [[ -n "$ep_count" && "$ep_count" -gt 0 ]] 2>/dev/null; then
+    awk -F'\t' -v max="$ep_count" '
+      NR==FNR { if ($1 ~ /^[0-9]+$/) t[$1]=$2; next }
+      END {
+        for (i=1; i<=max; i++) {
+          if (i in t && t[i] != "") printf "%d\tEp %02d — %s\n", i, i, t[i]
+          else printf "%d\tEp %02d\n", i, i
+        }
+      }
+    ' <(printf "%s\n" "$titles_tsv") /dev/null
+  elif [[ -n "$titles_tsv" ]]; then
+    printf "%s\n" "$titles_tsv" | awk -F'\t' '{printf "%d\tEp %02d — %s\n", $1, $1, ($2 != "" ? $2 : "Episode")}'
+  else
+    for i in $(seq 1 12); do printf "%d\tEp %02d\n" "$i" "$i"; done
+  fi
+}
+
+post_play_menu() {
+  local can_next="$1"
+  local opts=""
+  [[ "$can_next" == "1" ]] && opts+="Next Episode"$'\n'
+  opts+="Reopen Same"$'\n'
+  opts+="Back to List"$'\n'
+  opts+="Back to Home"$'\n'
+  opts+="Quit"
+  printf "%s" "$opts" | fzf "${FZF_UI[@]}" --prompt="Action > " --header="Enter: select  |  Esc: back" || echo "Back to List"
+}
+
+open_movie_by_imdb() {
+  local imdb_id="$1" fallback_title="$2"
+  printf "${Y}Loading details for %s...${R}\n" "$fallback_title"
+  local meta tmdb_id m_name m_year m_rating m_runtime m_genres m_plot
+  meta="$(fetch_cinemeta_meta movie "$imdb_id")"
+  tmdb_id="$(printf "%s" "$meta" | jq -r '.meta.moviedb_id // empty' 2>/dev/null)"
+  if [[ -z "$tmdb_id" ]]; then
+    printf "${RD}Could not find stream ID for %s. Press Enter.${R}\n" "$fallback_title"
+    read -r _ || true
+    return 1
+  fi
+  m_name="$(printf "%s" "$meta" | jq -r --arg d "$fallback_title" '.meta.name // $d' 2>/dev/null)"
+  m_year="$(printf "%s" "$meta" | jq -r '.meta.releaseInfo // ""' 2>/dev/null)"
+  m_rating="$(printf "%s" "$meta" | jq -r 'if .meta.imdbRating then "\(.meta.imdbRating) / 10 IMDb" else "" end' 2>/dev/null)"
+  m_runtime="$(printf "%s" "$meta" | jq -r '.meta.runtime // ""' 2>/dev/null)"
+  m_genres="$(printf "%s" "$meta" | jq -r '(.meta.genres // []) | join(", ")' 2>/dev/null)"
+  m_plot="$(printf "%s" "$meta" | jq -r '.meta.description // ""' 2>/dev/null)"
+
+  show_details_card "Movie" "$m_name" "$m_year" "$m_rating" "$m_runtime" "$m_genres" "$m_plot"
+  confirm_play "Open in VidRift (Hindi Subs ON)  |  b: back" || return 0
+
+  local url="https://embed.vidrift.net/embed/movie/${tmdb_id}"
+  open_embed "$url" "[Movie] $m_name"
+  local act
+  act="$(post_play_menu 0)"
+  case "$act" in
+    "Reopen Same") open_embed "$url" "[Movie] $m_name" ;;
+    "Back to Home") return 2 ;;
+    "Quit") exit 0 ;;
+  esac
+  return 0
+}
+
+open_series_by_imdb() {
+  local imdb_id="$1" fallback_title="$2"
+  printf "${Y}Loading details & episodes for %s...${R}\n" "$fallback_title"
+  local meta tmdb_id s_name s_year s_rating s_runtime s_genres s_plot seasons
+  meta="$(fetch_cinemeta_meta series "$imdb_id")"
+  tmdb_id="$(printf "%s" "$meta" | jq -r '.meta.moviedb_id // empty' 2>/dev/null)"
+  if [[ -z "$tmdb_id" ]]; then
+    printf "${RD}Could not find stream ID for %s. Press Enter.${R}\n" "$fallback_title"
+    read -r _ || true
+    return 1
+  fi
+  s_name="$(printf "%s" "$meta" | jq -r --arg d "$fallback_title" '.meta.name // $d' 2>/dev/null)"
+  s_year="$(printf "%s" "$meta" | jq -r '.meta.releaseInfo // ""' 2>/dev/null)"
+  s_rating="$(printf "%s" "$meta" | jq -r 'if .meta.imdbRating then "\(.meta.imdbRating) / 10 IMDb" else "" end' 2>/dev/null)"
+  s_runtime="$(printf "%s" "$meta" | jq -r '.meta.runtime // ""' 2>/dev/null)"
+  s_genres="$(printf "%s" "$meta" | jq -r '(.meta.genres // []) | join(", ")' 2>/dev/null)"
+  s_plot="$(printf "%s" "$meta" | jq -r '.meta.description // ""' 2>/dev/null)"
+
+  seasons="$(printf "%s" "$meta" | jq -r '
+    [.meta.videos[]? | select((.season // 0) > 0)]
+    | group_by(.season)
+    | map("\(.[0].season)\tSeason \(.[0].season)  (\(length) eps)")
+    | .[]' 2>/dev/null)"
+
+  local total_eps
+  total_eps="$(printf "%s" "$meta" | jq -r '[.meta.videos[]? | select((.season // 0) > 0)] | length' 2>/dev/null)"
+
+  show_details_card "TV Series" "$s_name" "$s_year" "$s_rating" "$s_runtime" "$s_genres" "$s_plot" "${total_eps:-0} episodes"
+  confirm_play "Browse Seasons & Episodes  |  b: back" || return 0
+
+  if [[ -z "$seasons" ]]; then
+    open_embed "https://embed.vidrift.net/embed/tv/${tmdb_id}/1/1" "[TV] $s_name · S01E01"
+    read -r -p "Press Enter to continue..." _ || true
+    return 0
+  fi
+
+  while true; do
+    local spick
+    spick="$(printf "%s\n" "$seasons" | fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=2 \
+      --prompt="Season > " --header="$s_name  |  Esc: back" || true)"
+    [[ -n "$spick" ]] || break
+    local snum="${spick%%$'\t'*}"
+
+    mapfile -t EPS < <(printf "%s" "$meta" | jq -r --argjson s "$snum" '
+      [.meta.videos[]? | select(.season == $s)]
+      | sort_by(.episode)
+      | .[]
+      | "\(.episode)\tEp \(.episode | tostring | if length < 2 then "0" + . else . end) — \(.name // .title // "Episode")"' 2>/dev/null)
+    [[ ${#EPS[@]} -gt 0 ]] || continue
+
+    while true; do
+      local epick
+      epick="$(printf "%s\n" "${EPS[@]}" | awk -F'\t' '{printf "%s\t%d\n", $2, NR-1}' \
+        | fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=1 \
+          --prompt="Episode > " --header="$s_name · Season $snum  |  Esc: back" || true)"
+      [[ -n "$epick" ]] || break
+      local eidx="${epick##*$'\t'}"
+
+      while true; do
+        local erow="${EPS[$eidx]}"
+        local enum="${erow%%$'\t'*}"
+        local elabel="${erow#*$'\t'}"
+        local url="https://embed.vidrift.net/embed/tv/${tmdb_id}/${snum}/${enum}"
+        open_embed "$url" "[TV] $s_name · S$(printf '%02d' "$snum")E$(printf '%02d' "$enum") — ${elabel#*— }"
+
+        local has_next=0
+        (( eidx + 1 < ${#EPS[@]} )) && has_next=1
+        local act
+        act="$(post_play_menu "$has_next")"
+        case "$act" in
+          "Next Episode") eidx=$((eidx + 1)) ;;
+          "Reopen Same") continue ;;
+          "Back to List") break ;;
+          "Back to Home") return 2 ;;
+          "Quit") exit 0 ;;
+        esac
+      done
+    done
+  done
+  return 0
+}
+
+open_anime_by_id() {
+  local aid="$1" ep_count="$2" fallback_title="$3"
+  printf "${Y}Loading details & episodes for %s...${R}\n" "$fallback_title"
+  local ameta a_name a_year a_score a_dur a_genres a_plot a_eps
+  ameta="$(fetch_anilist_meta "$aid")"
+  a_name="$(printf "%s" "$ameta" | jq -r --arg d "$fallback_title" '.data.Media.title.english // .data.Media.title.romaji // $d' 2>/dev/null)"
+  a_year="$(printf "%s" "$ameta" | jq -r '.data.Media.seasonYear // ""' 2>/dev/null)"
+  a_score="$(printf "%s" "$ameta" | jq -r 'if .data.Media.averageScore then "\(.data.Media.averageScore)% AniList" else "" end' 2>/dev/null)"
+  a_dur="$(printf "%s" "$ameta" | jq -r 'if .data.Media.duration then "\(.data.Media.duration) min/ep" else "" end' 2>/dev/null)"
+  a_genres="$(printf "%s" "$ameta" | jq -r '(.data.Media.genres // []) | join(", ")' 2>/dev/null)"
+  a_plot="$(printf "%s" "$ameta" | jq -r '.data.Media.description // ""' 2>/dev/null)"
+  a_eps="$(printf "%s" "$ameta" | jq -r '.data.Media.episodes // 0' 2>/dev/null)"
+  [[ "$a_eps" -gt 0 ]] 2>/dev/null && ep_count="$a_eps"
+
+  show_details_card "Anime" "$a_name" "$a_year" "$a_score" "$a_dur" "$a_genres" "$a_plot" "${ep_count:-?} episodes"
+  confirm_play "Browse Episodes (with names)  |  b: back" || return 0
+
+  mapfile -t EPS < <(fetch_anilist_episodes "$aid" "$ep_count")
+  [[ ${#EPS[@]} -gt 0 ]] || return 0
+
+  while true; do
+    local epick
+    epick="$(printf "%s\n" "${EPS[@]}" | awk -F'\t' '{printf "%s\t%d\n", $2, NR-1}' \
+      | fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=1 \
+        --prompt="Episode > " --header="$a_name  |  Esc: back" || true)"
+    [[ -n "$epick" ]] || break
+    local eidx="${epick##*$'\t'}"
+
+    while true; do
+      local erow="${EPS[$eidx]}"
+      local enum="${erow%%$'\t'*}"
+      local elabel="${erow#*$'\t'}"
+      local url="https://embed.vidrift.net/embed/anilist/${aid}/${enum}"
+      open_embed "$url" "[Anime] $a_name · $elabel"
+
+      local has_next=0
+      (( eidx + 1 < ${#EPS[@]} )) && has_next=1
+      local act
+      act="$(post_play_menu "$has_next")"
+      case "$act" in
+        "Next Episode") eidx=$((eidx + 1)) ;;
+        "Reopen Same") continue ;;
+        "Back to List") break ;;
+        "Back to Home") return 2 ;;
+        "Quit") exit 0 ;;
+      esac
+    done
+  done
+  return 0
+}
+
+# Unified Global Search (Movies + TV Series + Anime together!)
+global_search_flow() {
+  while true; do
+    banner
+    printf "${D}Search Movies, TV Series & Anime all at once (blank = back)${R}\n"
+    read -r -p "$(printf "${C}Global Search > ${R}")" QUERY || return 0
+    [[ -n "$QUERY" ]] || return 0
+
+    printf "${Y}Searching Movies, TV Series & Anime for '%s'...${R}\n" "$QUERY"
+    local m_tmp s_tmp a_tmp
+    m_tmp="$(mktemp)"; s_tmp="$(mktemp)"; a_tmp="$(mktemp)"
+    (search_cinemeta movie "$QUERY" | awk -F'\t' -v g="\033[1;32m" -v r="\033[0m" '{printf "%s[MOVIE]%s  %s\tM\t%s\t0\t%s\n", g, r, $2, $1, $2}' > "$m_tmp") &
+    (search_cinemeta series "$QUERY" | awk -F'\t' -v c="\033[1;36m" -v r="\033[0m" '{printf "%s[SERIES]%s %s\tS\t%s\t0\t%s\n", c, r, $2, $1, $2}' > "$s_tmp") &
+    (search_anilist "$QUERY" | awk -F'\t' -v m="\033[1;35m" -v r="\033[0m" '{printf "%s[ANIME]%s  %s\tA\t%s\t%s\t%s\n", m, r, $3, $1, $2, $3}' > "$a_tmp") &
+    wait
+
+    local combined
+    combined="$(cat "$m_tmp" "$s_tmp" "$a_tmp" 2>/dev/null)"
+    rm -f "$m_tmp" "$s_tmp" "$a_tmp"
+
+    if [[ -z "$combined" ]]; then
+      printf "${RD}No results found for '%s'. Press Enter to try again.${R}\n" "$QUERY"
+      read -r _ || true
+      continue
+    fi
+
+    local pick
+    pick="$(printf "%s\n" "$combined" | fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=1 \
+      --prompt="Results > " --header="Enter: view details  |  Esc: search again" || true)"
+    [[ -n "$pick" ]] || continue
+
+    local type id ep title
+    type="$(printf "%s" "$pick" | cut -f2)"
+    id="$(printf "%s" "$pick" | cut -f3)"
+    ep="$(printf "%s" "$pick" | cut -f4)"
+    title="$(printf "%s" "$pick" | cut -f5-)"
+
+    local rc=0
+    case "$type" in
+      M) open_movie_by_imdb "$id" "$title"; rc=$? ;;
+      S) open_series_by_imdb "$id" "$title"; rc=$? ;;
+      A) open_anime_by_id "$id" "$ep" "$title"; rc=$? ;;
+    esac
+    [[ "$rc" -eq 2 ]] && return 0
+  done
+}
+
+# Instant Continue
+instant_continue() {
+  if [[ ! -s "$LAST_FILE" ]]; then
+    if [[ -s "$HISTORY_FILE" ]]; then
+      head -n 1 "$HISTORY_FILE" > "$LAST_FILE"
+    else
+      printf "${Y}Nothing to continue yet! Watch something first.${R}\n"
+      read -r -p "Press Enter to return..." _ || true
+      return 0
+    fi
+  fi
+  local row label url
+  row="$(head -n 1 "$LAST_FILE")"
+  label="${row%%$'\t'*}"
+  url="${row#*$'\t'}"
+  open_embed "$url" "$label"
+  read -r -p "Press Enter to continue..." _ || true
+}
+
+# Dedicated single-category flows (reuse the exact same detail cards!)
+category_flow() {
+  local mode="$1" # movie / series / anime
+  while true; do
+    banner
+    local label_p="Movie"
+    [[ "$mode" == "series" ]] && label_p="TV Series"
+    [[ "$mode" == "anime" ]] && label_p="Anime"
+    printf "${D}Search %s (leave blank to go back)${R}\n" "$label_p"
+    read -r -p "$(printf "${C}%s > ${R}" "$label_p")" QUERY || return 0
+    [[ -n "$QUERY" ]] || return 0
+
+    printf "${Y}Searching %s for '%s'...${R}\n" "$label_p" "$QUERY"
+    local results
+    if [[ "$mode" == "anime" ]]; then
+      results="$(search_anilist "$QUERY")"
+      [[ -z "$results" ]] && { printf "${RD}No results for '%s'. Press Enter.${R}\n" "$QUERY"; read -r _ || true; continue; }
+      local pick
+      pick="$(printf "%s\n" "$results" | fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=3 \
+        --prompt="Select Anime > " --header="Enter: view details  |  Esc: search again" || true)"
+      [[ -n "$pick" ]] || continue
+      open_anime_by_id "$(printf "%s" "$pick" | cut -f1)" "$(printf "%s" "$pick" | cut -f2)" "$(printf "%s" "$pick" | cut -f3-)"
+    else
+      results="$(search_cinemeta "$mode" "$QUERY")"
+      [[ -z "$results" ]] && { printf "${RD}No results for '%s'. Press Enter.${R}\n" "$QUERY"; read -r _ || true; continue; }
+      local pick
+      pick="$(printf "%s\n" "$results" | fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=2 \
+        --prompt="Select $label_p > " --header="Enter: view details  |  Esc: search again" || true)"
+      [[ -n "$pick" ]] || continue
+      if [[ "$mode" == "movie" ]]; then
+        open_movie_by_imdb "${pick%%$'\t'*}" "${pick#*$'\t'}"
+      else
+        open_series_by_imdb "${pick%%$'\t'*}" "${pick#*$'\t'}"
+      fi
+    fi
+    [[ $? -eq 2 ]] && return 0
+  done
+}
+
+history_flow() {
+  if [[ ! -s "$HISTORY_FILE" ]]; then
+    printf "${Y}No history yet. Press Enter to go back.${R}\n"
+    read -r _ || true
+    return 0
+  fi
+  local pick
+  pick="$(fzf "${FZF_UI[@]}" --delimiter=$'\t' --with-nth=1 \
+    --prompt="History > " --header="Enter: reopen  |  Esc: back" < "$HISTORY_FILE" || true)"
+  [[ -n "$pick" ]] || return 0
+  open_embed "${pick#*$'\t'}" "${pick%%$'\t'*}"
+  read -r -p "Press Enter to return home..." _ || true
+}
+
+# Direct CLI flags
+case "${1:-}" in
+  -c|--continue)
+    instant_continue
+    exit 0
+    ;;
+  movie)
+    [[ -n "${2:-}" ]] && { open_embed "https://embed.vidrift.net/embed/movie/$2" "[Movie] #$2"; exit 0; }
+    ;;
+  tv)
+    [[ -n "${2:-}" ]] && { open_embed "https://embed.vidrift.net/embed/tv/$2/${3:-1}/${4:-1}" "[TV] #$2 S${3:-1}E${4:-1}"; exit 0; }
+    ;;
+  anime)
+    [[ -n "${2:-}" ]] && { open_embed "https://embed.vidrift.net/embed/anilist/$2/${3:-1}" "[Anime] #$2 Ep ${3:-1}"; exit 0; }
+    ;;
+  -h|--help)
+    echo "Usage:"
+    echo "  vidrift                 Launch full app"
+    echo "  vidrift -c              Instant Continue (last watched)"
+    echo "  vidrift movie <tmdb_id> Open movie directly"
+    echo "  vidrift tv <id> <s> <e> Open TV episode directly"
+    echo "  vidrift anime <id> <ep> Open anime episode directly"
+    exit 0
+    ;;
+esac
+
+# Main App Loop
+while true; do
+  banner
+  MENU="\033[1;36m🔎  Global Search\033[0m  (Movies + Series + Anime)\n"
+  MENU+="\033[1;32m⚡  Instant Continue\033[0m  (Resume Last Watched)\n"
+  MENU+="🎬  Movies\n"
+  MENU+="📺  TV Series\n"
+  MENU+="⛩️   Anime\n"
+  MENU+="🕒  History\n"
+  MENU+="🗑️   Clear History\n"
+  MENU+="❌  Exit"
+
+  CHOICE="$(printf "%b\n" "$MENU" | fzf "${FZF_UI[@]}" --prompt="VidRift > " --header="↑/↓ move  |  Enter: select  |  Esc: exit" || true)"
+  case "$CHOICE" in
+    *"Global Search"*) global_search_flow ;;
+    *"Instant Continue"*) instant_continue ;;
+    *Movies*) category_flow movie ;;
+    *"TV Series"*) category_flow series ;;
+    *Anime*) category_flow anime ;;
+    *"History"*)
+      if [[ "$CHOICE" == *"Clear"* ]]; then
+        : > "$HISTORY_FILE"
+        rm -f "$LAST_FILE"
+        printf "${G}History cleared! Press Enter.${R}\n"
+        read -r _ || true
+      else
+        history_flow
+      fi
+      ;;
+    *Exit*|"")
+      printf "${D}Bye!${R}\n"
+      exit 0
+      ;;
+  esac
+done
