@@ -1,6 +1,6 @@
-# Permanent clean prompt: root@OddBoyXD
+# Permanent prompt: root@OddBoyXD (default plain color, no green/blue override)
 if [ -n "${BASH_VERSION:-}" ]; then
-  export PS1="\[\033[01;32m\]\u@OddBoyXD\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ "
+  export PS1="\u@OddBoyXD:\w\$ "
   case "${TERM:-}" in
     xterm*|rxvt*|screen*|tmux*)
       export PS1="\[\e]0;\u@OddBoyXD: \w\a\]${PS1}"
