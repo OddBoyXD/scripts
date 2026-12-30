@@ -1,0 +1,43 @@
+name: Build SB Status Tools (Rust)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'sb-tools-rust/**'
+      - '.github/workflows/build-sb-rust.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sb-tools-rust/target
+          key: sb-rust-${{ runner.os }}-${{ hashFiles('sb-tools-rust/Cargo.toml') }}
+
+      - name: Build release binaries
+        working-directory: sb-tools-rust
+        run: |
+          cargo build --release
+          cp target/release/sb-ram ../sb-ram-linux-amd64
+          cp target/release/sb-status ../sb-status-linux-amd64
+          ls -lh ../sb-ram-linux-amd64 ../sb-status-linux-amd64
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete sb-rust-latest -y 2>/dev/null || true
+          gh release create sb-rust-latest sb-ram-linux-amd64 sb-status-linux-amd64 \
+            --title "SB Status Bar Tools (Rust)" \
+            --notes "Ultra-fast Rust replacements for sb-ram and sb-status (identical output, caches, and SQLite read-only mode)."
