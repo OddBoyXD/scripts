@@ -144,7 +144,7 @@ fn main() {
             if let Some(pid) = first.get("providerID").and_then(|v| v.as_str()) {
                 if matches!(
                     pid,
-                    "sandbase" | "sandbase-2" | "freepi" | "hms" | "tokenharbor" | "munito" | "quotum" | "sybil" | "kitani"
+                    "sandbase" | "sandbase-2" | "freepi" | "hms" | "tokenharbor" | "munito" | "quotum" | "sybil" | "kitani" | "bypassed"
                 ) {
                     active_pid = pid.to_string();
                     active_mid = first.get("modelID").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -264,6 +264,31 @@ fn main() {
             }
             let used_m = used_tokens as f64 / 1_000_000.0;
             println!("SYB: {:.1}/{:.0}M [{}] | Reset: {:02}h {:02}m", used_m, sybil_limit / 1_000_000.0, make_bar(used_tokens as f64, sybil_limit), rem_h, rem_m);
+            return;
+        }
+        "bypassed" => {
+            let bp_limit = 20_000_000.0;
+            let mut used_tokens: u64 = 0;
+            if let Some(conn) = open_db_ro() {
+                if let Ok(mut stmt) = conn.prepare("SELECT data FROM message WHERE time_created >= ?1") {
+                    if let Ok(rows) = stmt.query_map([start_ms], |row| row.get::<_, String>(0)) {
+                        for raw in rows.flatten() {
+                            if let Ok(d) = serde_json::from_str::<Value>(&raw) {
+                                if d.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                                    && d.get("providerID").and_then(|v| v.as_str()) == Some("bypassed")
+                                {
+                                    let toks = d.get("tokens");
+                                    let inp = toks.and_then(|t| t.get("input")).and_then(|v| v.as_u64()).unwrap_or(0);
+                                    let cr = toks.and_then(|t| t.get("cache")).and_then(|c| c.get("read")).and_then(|v| v.as_u64()).unwrap_or(0);
+                                    used_tokens += inp + cr;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let used_m = used_tokens as f64 / 1_000_000.0;
+            println!("BYP: {:.1}/{:.0}M [{}] | Reset: {:02}h {:02}m", used_m, bp_limit / 1_000_000.0, make_bar(used_tokens as f64, bp_limit), rem_h, rem_m);
             return;
         }
         "kitani" => {
