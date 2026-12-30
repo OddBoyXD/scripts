@@ -1,0 +1,43 @@
+name: Build Sybil Retry Proxy (Rust)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'sybil-rust/**'
+      - '.github/workflows/build-sybil-rust.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sybil-rust/target
+          key: sybil-rust-${{ runner.os }}-${{ hashFiles('sybil-rust/Cargo.toml') }}
+
+      - name: Build release binary
+        working-directory: sybil-rust
+        run: |
+          cargo build --release
+          cp target/release/sybil-retry-proxy ../sybil-retry-proxy-linux-amd64
+          ls -lh ../sybil-retry-proxy-linux-amd64
+          file ../sybil-retry-proxy-linux-amd64
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete sybil-rust-latest -y 2>/dev/null || true
+          gh release create sybil-rust-latest sybil-retry-proxy-linux-amd64 \
+            --title "Sybil Retry Proxy (Rust)" \
+            --notes "Ultra-light Rust + rustls OpenAI-compatible retry proxy (5s retry, SSE streaming, cancel-on-disconnect, /health & /stats)."
