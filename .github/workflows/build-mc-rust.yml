@@ -1,0 +1,32 @@
+name: Build MC Rust Binary
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'mc-rust/**'
+      - '.github/workflows/build-mc-rust.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile pure-Rust binary (zero crates)
+        run: |
+          rustc -O -C strip=symbols -C lto=yes -C codegen-units=1 --edition=2021 mc-rust/main.rs -o mc-linux-amd64
+          ls -lh mc-linux-amd64
+          file mc-linux-amd64
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mc-rust-latest -y 2>/dev/null || true
+          gh release create mc-rust-latest mc-linux-amd64 \
+            --title "MC All-in-One Rust Binary" \
+            --notes "Zero-dependency pure-Rust build of mc (Java TCP + Bedrock UDP maintenance guard, watchdog, and control menu)."
