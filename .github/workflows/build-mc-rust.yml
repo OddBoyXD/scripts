@@ -16,22 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache cargo registry & target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            mc-rust/target
-          key: mc-rust-tui-${{ runner.os }}-${{ hashFiles('mc-rust/Cargo.toml') }}
-
-      - name: Build release binary (ratatui TUI v2)
-        working-directory: mc-rust
+      - name: Compile pure-Rust binary (zero crates)
         run: |
-          cargo build --release
-          cp target/release/mc ../mc-linux-amd64
-          ls -lh ../mc-linux-amd64
-          file ../mc-linux-amd64
+          rustc -O -C strip=symbols -C lto=yes -C codegen-units=1 --edition=2021 mc-rust/main.rs -o mc-linux-amd64
+          ls -lh mc-linux-amd64
+          file mc-linux-amd64
 
       - name: Publish Release
         env:
@@ -39,5 +28,5 @@ jobs:
         run: |
           gh release delete mc-rust-latest -y 2>/dev/null || true
           gh release create mc-rust-latest mc-linux-amd64 \
-            --title "MC All-in-One Rust TUI Binary (v2.0)" \
-            --notes "Sleek ratatui + crossterm TUI dashboard with live RAM/CPU gauges, sparklines, mouse clicks, tabs, Java TCP + Bedrock UDP guard, and watchdog."
+            --title "MC All-in-One Rust Binary" \
+            --notes "Clean top-aligned pure-Rust mc menu, Java TCP + Bedrock UDP guard, and watchdog."
