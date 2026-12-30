@@ -443,9 +443,8 @@ fn show_status() {
     let mut tot_cpu = 0.0;
 
     println!();
-    println!("{CYAN}{BOLD}┌────────────────────────────────────────────────────┐{RESET}");
-    println!("{CYAN}{BOLD}│       MINECRAFT CONTROL PANEL  (MC · RUST)         │{RESET}");
-    println!("{CYAN}{BOLD}└────────────────────────────────────────────────────┘{RESET}");
+    println!("  {CYAN}{BOLD}INVMC{RESET}  {DIM}·  Minecraft Control{RESET}");
+    println!("  {DIM}──────────────────────────────────────────────────{RESET}");
 
     match g {
         Some((pid, r, c)) => {
@@ -495,10 +494,10 @@ fn show_status() {
     } else {
         println!("  Auto-Start    : {GREEN}ENABLED{RESET}    {DIM}(starts on login){RESET}");
     }
-    println!("{CYAN}──────────────────────────────────────────────────────{RESET}");
+    println!("  {DIM}──────────────────────────────────────────────────{RESET}");
     println!("  {BOLD}MC Total{RESET}      : {CYAN}{tot_ram:.1} MB{RESET} RAM  ·  {CYAN}{tot_cpu:.1}%{RESET} CPU");
     println!("  {BOLD}VPS RAM{RESET}       : {DIM}{}{RESET}", vps_ram_text());
-    println!("{CYAN}──────────────────────────────────────────────────────{RESET}");
+    println!();
 }
 
 fn start_all() {
