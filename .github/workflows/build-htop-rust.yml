@@ -1,0 +1,32 @@
+name: Build HTOP Rust Binary
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'htop-rust/**'
+      - '.github/workflows/build-htop-rust.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile pure-Rust htop (zero crates)
+        run: |
+          rustc -O -C strip=symbols -C lto=yes -C codegen-units=1 --edition=2021 htop-rust/main.rs -o htop-linux-amd64
+          ls -lh htop-linux-amd64
+          file htop-linux-amd64
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete htop-rust-latest -y 2>/dev/null || true
+          gh release create htop-rust-latest htop-linux-amd64 \
+            --title "VPS htop Replacement (Rust)" \
+            --notes "Instant pure-Rust htop replacement for proot VPS: real cgroup RAM, deduplicated grouped command rows, live CPU/RAM bars."
